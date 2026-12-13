@@ -13,6 +13,8 @@
   - 提出ゼロ、または締切+7日経っても未確定なら、出題者が `refund` できる
 - `contracts/TestToken.sol` ローカル実験用の誰でもmintできるERC20
 - `evaluation/evaluator.py` 評価者。採点→上位30%選出→`finalize`用の署名を生成(鍵は環境変数 `EVALUATOR_KEY` のみ)
+- `solver/solver.py` 解答者ノード(ローカルOllamaを使用。外部APIなし)
+- `scripts/demo.js` 出題→4つのローカルLLMが解答→提出→採点・署名→確定→受け取りを一周するデモ
 - `test/` コントラクト16件 + Python評価器との結合テスト1件(`npm test`)、`evaluation/test_evaluator.py` 5件
 
 ## 使い方
@@ -20,14 +22,14 @@
 npm install
 python -m venv .venv && .venv/Scripts/pip install -r evaluation/requirements.txt   # 評価器(結合テスト用)
 npm test                       # コントラクトのテスト
+npx hardhat run scripts/demo.js          # 一周デモ(Ollama必須。LLMなしは DEMO_MOCK=1)
 npx hardhat node               # ローカルチェーン
 npx hardhat run scripts/deploy.js --network localhost
 ```
 
 ## これから
 1. 評価器をHTTP API化(現在はJSONを標準入力→標準出力のCLI)
-2. ローカルLLM(ai-router)を解答者ノードにした一周デモ
-3. 画面(`frontend/`)の作り直し
+2. 画面(`frontend/`)の作り直し
 
 ## 既知の制約(設計上)
 - 評価者は信頼点(1アドレス)。分散評価は未対応。
