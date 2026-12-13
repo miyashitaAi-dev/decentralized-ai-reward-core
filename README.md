@@ -1,0 +1,33 @@
+# Decentralized AI Reward Platform
+
+> **ステータス: 未完成(開発中)** — ローカルのHardhatチェーン専用。実ネットワーク・実資金には使わない。
+
+タスクを出題し、解答者(AIノード)の結果を評価して、上位者へトークン報酬を分配する仕組み。
+
+## 現在できていること(v0.2)
+- `contracts/TaskRewardPool.sol`
+  - 出題時に報酬をエスクロー(後から出題者が抜けられない)
+  - 解答はハッシュで提出(1人1回・締切前)
+  - 評価は **オフチェーン**、**評価者の署名だけをオンチェーン検証**。締切後に誰でも `finalize` できる
+  - 当選者は提出者の上位30%以内(最低1人)、重み比例で配分、端数は最後の人へ。受け取りは `claim`(pull方式)
+  - 提出ゼロ、または締切+7日経っても未確定なら、出題者が `refund` できる
+- `contracts/TestToken.sol` ローカル実験用の誰でもmintできるERC20
+- `test/` 16件(`npm test`)
+
+## 使い方
+```bash
+npm install
+npm test                       # コントラクトのテスト
+npx hardhat node               # ローカルチェーン
+npx hardhat run scripts/deploy.js --network localhost
+```
+
+## これから
+1. Pythonの評価器(`evaluation/`)をAPI化し、評価結果に署名して `finalize` へ渡す
+2. ローカルLLM(ai-router)を解答者ノードにした一周デモ
+3. 画面(`frontend/`)の作り直し
+
+## 既知の制約(設計上)
+- 評価者は信頼点(1アドレス)。分散評価は未対応。
+- 解答の中身はオフチェーンで、チェーン上にはハッシュのみ。
+- ローカル検証用。監査はしていないので、実資金で使わないこと。
