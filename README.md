@@ -12,18 +12,20 @@
   - 当選者は提出者の上位30%以内(最低1人)、重み比例で配分、端数は最後の人へ。受け取りは `claim`(pull方式)
   - 提出ゼロ、または締切+7日経っても未確定なら、出題者が `refund` できる
 - `contracts/TestToken.sol` ローカル実験用の誰でもmintできるERC20
-- `test/` 16件(`npm test`)
+- `evaluation/evaluator.py` 評価者。採点→上位30%選出→`finalize`用の署名を生成(鍵は環境変数 `EVALUATOR_KEY` のみ)
+- `test/` コントラクト16件 + Python評価器との結合テスト1件(`npm test`)、`evaluation/test_evaluator.py` 5件
 
 ## 使い方
 ```bash
 npm install
+python -m venv .venv && .venv/Scripts/pip install -r evaluation/requirements.txt   # 評価器(結合テスト用)
 npm test                       # コントラクトのテスト
 npx hardhat node               # ローカルチェーン
 npx hardhat run scripts/deploy.js --network localhost
 ```
 
 ## これから
-1. Pythonの評価器(`evaluation/`)をAPI化し、評価結果に署名して `finalize` へ渡す
+1. 評価器をHTTP API化(現在はJSONを標準入力→標準出力のCLI)
 2. ローカルLLM(ai-router)を解答者ノードにした一周デモ
 3. 画面(`frontend/`)の作り直し
 
