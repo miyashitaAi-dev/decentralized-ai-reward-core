@@ -11,3 +11,5 @@ lab/work/
 frontend/round_deployment.json
 lab/seeds.done
 lab/run_seed*.log
+__pycache__/
+*.pyc
