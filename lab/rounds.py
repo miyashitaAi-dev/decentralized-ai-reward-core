@@ -169,6 +169,16 @@ def cmd_validate(a):
                 taken.append({"name": n, "coef": c, "weight": max(1, round((s - cur_sel) * 1000))})
                 cur, cur_sel = trial, s
                 break
+    # 報酬の重み: 採用した枝を1本ずつ抜いたときの選定スコア低下(順序に依存しない)
+    for t in taken:
+        rest = {k: sum(o["coef"] * deltas[o["name"]][k] for o in taken if o is not t) for k in deltas[t["name"]]} if len(taken) > 1 else None
+        m = apply(base, [rest], [1.0]) if rest else base
+        without = ev(m, sel) if rest else base_sel
+        if rest:
+            del m
+            torch.cuda.empty_cache()
+        t["order_weight"] = t["weight"]
+        t["weight"] = max(1, round((cur_sel - without) * 1000))
     final = apply(base, [cur], [1.0]) if cur else base
     recipe = {"base": sha(WORK / "base.pt"), "branches": [{"deltaHash": next(b["deltaHash"] for b in br if b["name"] == t["name"]), "coef": t["coef"]} for t in taken]}
     new_base = "0x" + hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
