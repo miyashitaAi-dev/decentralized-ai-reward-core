@@ -46,9 +46,11 @@ def digest(chain_id, pool, task_id, winners, weights):
     return keccak(data)
 
 
-def evaluate(job, key):
+def evaluate(job, key, unrevealed=()):
+    """unrevealed: 本文が開示されていない提出者(0点。当選枠の人数には数える)。"""
+    skip = {to_checksum_address(a) for a in unrevealed}
     scores = {
-        to_checksum_address(a): compute_score(job["answer"], p, job.get("task_type", "text"))
+        to_checksum_address(a): (0.0 if to_checksum_address(a) in skip else compute_score(job["answer"], p, job.get("task_type", "text")))
         for a, p in job["submissions"].items()
     }
     winners, weights = pick_winners(scores)

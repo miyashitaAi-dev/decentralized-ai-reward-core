@@ -17,19 +17,22 @@ input,select{background:#0e1218;color:#e6e9ee;border:1px solid #2b3644;border-ra
   <div class="mono" id="addrs"></div></div>
 <div class="card"><b>出題</b>
   <div class="row"><input id="title" placeholder="題名" size="28"><input id="reward" type="number" value="100" style="width:90px"> TRT
-  <input id="mins" type="number" value="60" style="width:70px"> 分後に締切 <button id="create">出題</button></div></div>
+  <input id="key" placeholder="正解(評価器へ送る)" size="22"><input id="mins" type="number" value="60" style="width:70px"> 分後に締切 <button id="create">出題</button></div></div>
 <div id="tasks"></div>
 <script src="ethers.umd.min.js"></script>
 <script>
 const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t||'';
 const ST=['Open','Finalized','Refunded'];
 let D, provider, pool, token;
+const EVAL='http://127.0.0.1:8790';
+async function evalApi(path,body){const r=await fetch(EVAL+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||'評価器エラー');return j}
 const short=a=>a.slice(0,6)+'…'+a.slice(-4);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function signer(){return provider.getSigner(Number($('acct').value))}
-const ERR={BadArgs:'入力が不正です',NotOpen:'このタスクは受付中ではありません',TooLate:'締切を過ぎています',TooEarly:'まだその操作はできません',AlreadySubmitted:'すでに提出済みです',TooManySubmissions:'提出数の上限です',BadSignature:'署名が不正です',NotWinnerSet:'当選者の指定が不正です',NothingToClaim:'受け取れる報酬がありません',NotCreator:'出題者だけができる操作です'};
+const ERR={Failed:'失敗',BadArgs:'入力が不正です',NotOpen:'このタスクは受付中ではありません',TooLate:'締切を過ぎています',TooEarly:'まだその操作はできません',AlreadySubmitted:'すでに提出済みです',TooManySubmissions:'提出数の上限です',BadSignature:'署名が不正です',NotWinnerSet:'当選者の指定が不正です',NothingToClaim:'受け取れる報酬がありません',NotCreator:'出題者だけができる操作です'};
 function why(e){try{const p=pool.interface.parseError(e.data||e.info?.error?.data);if(p)return ERR[p.name]||p.name}catch(_){}return e.reason||e.shortMessage||e.message}
-async function run(fn){try{say('処理中…');await fn();say('');}catch(e){say('失敗: '+why(e))}await render()}
+let warn='';
+async function run(fn){warn='';try{say('処理中…');await fn();say(warn);}catch(e){say('失敗: '+why(e))}await render()}
 async function init(){
   try{D=await (await fetch('deployment.json')).json()}catch(e){say('deployment.json がありません。npx hardhat node → scripts/deploy.js --network localhost を先に実行してください');return}
   provider=new ethers.JsonRpcProvider(D.rpc);
@@ -43,7 +46,9 @@ async function init(){
     await (await token.connect(s).approve(D.pool,r)).wait();
     const now=(await provider.getBlock('latest')).timestamp;
     await (await pool.connect(s).createTask($('title').value.trim(),r,now+Number($('mins').value)*60)).wait();
-    $('title').value='';
+    const id=Number(await pool.taskCount())-1;
+    if($('key').value.trim())await evalApi('/task',{task_id:id,answer:$('key').value.trim()}).catch(e=>warn='出題済み。ただし評価器に正解を登録できませんでした: '+e.message);
+    $('title').value='';$('key').value='';
   });
   $('addrs').textContent=`pool ${D.pool} / token ${D.token}`;
   await render();
@@ -63,6 +68,7 @@ async function render(){
     if(st==='Open'&&!over&&!mine)h+=`<input id="ans${i}" placeholder="解答" size="30"><button onclick="submitAns(${i})">提出</button>`;
     if(mine)h+='<span>提出済み</span>';
     if(claim>0n)h+=`<button onclick="claimIt(${i})">受け取る ${ethers.formatEther(claim)} TRT</button>`;
+    if(st==='Open'&&over&&Number(t.submissions)>0)h+=`<button onclick="finalizeIt(${i})">採点して確定</button>`;
     if(st==='Open'&&t.creator===me)h+=`<button onclick="refundIt(${i})">返金</button>`;
     h+='</div></div>';
   }
@@ -70,8 +76,12 @@ async function render(){
 }
 const submitAns=i=>run(async()=>{const v=$('ans'+i).value.trim();if(!v)throw new Error('解答が空です');
   // 本文はチェーンに載せず、ハッシュだけ提出する(本文は評価者へ別経路で渡す)
-  await (await pool.connect(await signer()).submit(i,ethers.id(v))).wait()});
+  const sg=await signer();await (await pool.connect(sg).submit(i,ethers.id(v))).wait();
+  await evalApi('/reveal',{task_id:i,solver:sg.address,text:v}).catch(e=>warn='提出済み。ただし評価器へ本文を渡せませんでした: '+e.message)});
 const claimIt=i=>run(async()=>{await (await pool.connect(await signer()).claim(i)).wait()});
+const finalizeIt=i=>run(async()=>{const o=await evalApi('/finalize',{task_id:i});
+  if(!o.winners.length)throw new Error('当選者がいません(返金してください)');
+  await (await pool.connect(await signer()).finalize(i,o.winners,o.weights,o.signature)).wait()});
 const refundIt=i=>run(async()=>{await (await pool.connect(await signer()).refund(i)).wait()});
 init();
 </script></body></html>
