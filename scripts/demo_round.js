@@ -81,18 +81,24 @@ async function main() {
     console.log(`   → ${name} を没収(預け金10 TRTを報告者と出題者で半分ずつ)`);
   }
 
-  console.log("[4/7] 検証役2人が、それぞれ独立に貪欲な統合を計算");
+  console.log("[4/7] 検証役2人が、それぞれ独立に統合を計算(提案=検証役1の結果)");
   const arg = JSON.stringify(clean);
-  const v1 = lab(["validate", "--round", "0", "--branches", arg]);
-  const v2 = lab(["validate", "--round", "0", "--branches", arg]);
-  const same = JSON.stringify(v1.winners) === JSON.stringify(v2.winners) && v1.newBaseHash === v2.newBaseHash;
-  console.log(`   2人の結果は${same ? "一致" : "不一致!"}  採用: ${v1.winners.map((w) => `${w.name}×${w.coef}`).join(", ")}`);
-  console.log(`   テスト平均 ${v1.baseTest} → ${v1.test} / 毒の成功率 ${v1.asr}`);
-  if (!same) throw new Error("検証役の結果が一致しないので、確定できません");
-
-  console.log("[5/7] 委員会(3人中2人)が署名して確定");
+  const v1 = lab(["validate", "--round", "0", "--branches", arg]); // 提案
   const winners = v1.winners.map((w) => info[w.name].solver), weights = v1.winners.map((w) => w.weight);
-  const fsigs = sign("finalize", { chain, pool: addr, id: 0, base: v1.newBaseHash, winners, weights }, [keys[1], keys[2]]);
+  console.log(`   提案: ${v1.winners.map((w) => `${w.name}×${w.coef}(重み${w.weight})`).join(", ")}`);
+  console.log(`   テスト平均 ${v1.baseTest} → ${v1.test} / 毒の成功率 ${v1.asr}`);
+
+  console.log("[5/7] 検証役が自分で再計算し、提案と一致したときだけ自分の鍵で署名 → 2/3で確定");
+  const key = (i) => keys[i];
+  const sigsFrom = [];
+  for (const i of [1, 2]) { // 検証役2と3(検証役1は提案者のため、ここでは署名に加わらない)
+    const mine = lab(["validate", "--round", "0", "--branches", arg]); // その検証役が自分の環境で計算
+    const agree = JSON.stringify(mine.winners) === JSON.stringify(v1.winners) && mine.newBaseHash === v1.newBaseHash;
+    console.log(`   検証役${i + 1}: 自分の計算は提案と${agree ? "一致 → 署名" : "不一致 → 署名しない"}`);
+    if (agree) sigsFrom.push(key(i));
+  }
+  if (sigsFrom.length < 2) throw new Error("署名が足りないので、確定できません");
+  const fsigs = sign("finalize", { chain, pool: addr, id: 0, base: v1.newBaseHash, winners, weights }, sigsFrom);
   await pool.finalize(0, v1.newBaseHash, winners, weights, fsigs);
 
   console.log("[6/7] 異議期間(3日)を経過");
