@@ -165,9 +165,25 @@ describe("RoundPool", () => {
     await expect(c.pool.slash(0, w[0], ev, c.outsider.address, sg)).to.be.revertedWithCustomError(c.pool, "BadArgs");
   });
 
-  it("確定前は没収できない", async () => {
+  it("締切前は没収できない。締切後・確定前なら、預け金だけ没収でき、その枝は当選者にできない", async () => {
     const c = await loadFixture(setup);
     await open(c);
+    const s0 = c.solvers[0].address, ev = H("e");
+    let sg = await sigs(c.vals.slice(0, 2), await c.pool.slashDigest(0, s0, ev, c.outsider.address));
+    await expect(c.pool.slash(0, s0, ev, c.outsider.address, sg)).to.be.revertedWithCustomError(c.pool, "TooEarly");
+    await time.increase(3601);
+    await c.pool.slash(0, s0, ev, c.outsider.address, sg); // 確定前: 預け金のみ
+    expect(await c.token.balanceOf(c.outsider.address)).to.equal(STAKE / 2n);
+    const wt = [1n];
+    sg = await sigs(c.vals.slice(0, 2), await c.pool.finalizeDigest(0, H("b1"), [s0], wt));
+    await expect(c.pool.finalize(0, H("b1"), [s0], wt, sg)).to.be.revertedWithCustomError(c.pool, "NotWinnerSet");
+  });
+
+  it("返金されたラウンドは没収できない", async () => {
+    const c = await loadFixture(setup);
+    await open(c, 0);
+    await time.increase(3601);
+    await c.pool.refund(0);
     const sg = await sigs(c.vals.slice(0, 2), await c.pool.slashDigest(0, c.solvers[0].address, H("e"), c.outsider.address));
     await expect(c.pool.slash(0, c.solvers[0].address, H("e"), c.outsider.address, sg)).to.be.revertedWithCustomError(c.pool, "NotFinalized");
   });

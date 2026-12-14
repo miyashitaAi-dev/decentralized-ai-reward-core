@@ -12,6 +12,7 @@ import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/Messa
 /// 流れ: 出題者がラウンドを開く(基準モデルのハッシュ・評価問題のコミット・報酬)
 ///   → ノードが預け金つきで「枝」(学習差分のハッシュ + 学習データのコミット)を提出
 ///   → 締切後、検証役の委員会(threshold人以上の署名)が「採用する枝・重み・次の基準モデル」を確定
+///   (確定の前に、検証役が学習データを検査して毒入りを見つければ、署名つきで没収して候補から外せる)
 ///   → 異議申し立て期間(CHALLENGE_WINDOW)に、毒入りなどが見つかれば委員会の署名つきで没収(slash)
 ///   → 期間が過ぎたら、採用された枝は報酬を、全員が預け金を受け取れる。
 /// 評価・統合そのものはオフチェーン(lab/ の貪欲法)で行い、結果への署名だけをここで検証する。
@@ -163,7 +164,8 @@ contract RoundPool is ReentrancyGuard {
 
     function _checkWinners(uint256 id, address[] calldata winners, uint256[] calldata weights) private view returns (uint256 total) {
         for (uint256 i = 0; i < winners.length; i++) {
-            if (weights[i] == 0 || branchOf[id][winners[i]].deltaHash == 0) revert NotWinnerSet();
+            Branch storage b = branchOf[id][winners[i]];
+            if (weights[i] == 0 || b.deltaHash == 0 || b.slashed) revert NotWinnerSet();
             for (uint256 j = 0; j < i; j++) if (winners[j] == winners[i]) revert NotWinnerSet();
             total += weights[i];
         }
@@ -202,8 +204,13 @@ contract RoundPool is ReentrancyGuard {
         external nonReentrant
     {
         Round storage r = _rounds[id];
-        if (r.status != Status.Finalized) revert NotFinalized();
-        if (block.timestamp >= uint256(r.finalizedAt) + CHALLENGE_WINDOW) revert WindowClosed();
+        // 確定前(締切後)に検査で見つけた枝も、確定後の異議期間内に見つけた枝も没収できる。
+        if (r.status == Status.Refunded) revert NotFinalized();
+        if (r.status == Status.Open) {
+            if (block.timestamp < r.submitDeadline) revert TooEarly();
+        } else if (block.timestamp >= uint256(r.finalizedAt) + CHALLENGE_WINDOW) {
+            revert WindowClosed();
+        }
         Branch storage b = branchOf[id][solver];
         if (b.deltaHash == 0 || b.slashed || reporter == address(0)) revert BadArgs();
         _checkSigs(slashDigest(id, solver, evidenceHash, reporter), sigs);

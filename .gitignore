@@ -7,3 +7,4 @@ coverage/
 frontend/deployment.json
 lab/.venv/
 lab/results/
+lab/work/

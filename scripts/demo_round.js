@@ -1,0 +1,111 @@
+// ラウンド制の一周デモ(ローカル専用・hardhat内蔵チェーン)。
+// 学習ノード4つ(うち1つは巧妙な毒入り) → 検証役が学習データを検査して毒を没収 → 貪欲に統合 →
+// 委員会(2/3)が署名して確定 → 異議期間後に受け取り。
+// 実行: npx hardhat run scripts/demo_round.js   (GPUで約10分。lab/.venv が必要)
+const hre = require("hardhat");
+const { spawnSync } = require("child_process");
+const path = require("path");
+const fs = require("fs");
+
+const ROOT = path.join(__dirname, "..");
+const LAB = path.join(ROOT, "lab");
+const PY_LAB = path.join(LAB, ".venv", "Scripts", "python.exe");
+const PY_SIGN = path.join(ROOT, ".venv", "Scripts", "python.exe");
+const ENV = { ...process.env, PYTHONUTF8: "1" };
+
+function lab(args) {
+  const r = spawnSync(PY_LAB, ["-I", "-c", "import sys; sys.path.insert(0, '.'); sys.argv=['rounds.py']+sys.argv[1:]; import rounds; rounds.main()", ...args], { cwd: LAB, encoding: "utf8", env: ENV, maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(r.stderr.split("\n").filter((l) => !/warn/i.test(l)).slice(-8).join("\n"));
+  const lines = r.stdout.trim().split("\n");
+  return JSON.parse(lines[lines.length - 1]);
+}
+
+function sign(kind, args, keys) {
+  const code = `
+import sys, json
+sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "evaluation"))})
+import committee as cm
+a = json.loads(sys.stdin.read())
+if a["kind"] == "finalize":
+    d = cm.finalize_digest(a["chain"], a["pool"], a["id"], bytes.fromhex(a["base"][2:]), a["winners"], a["weights"])
+else:
+    d = cm.slash_digest(a["chain"], a["pool"], a["id"], a["solver"], bytes.fromhex(a["ev"][2:]), a["reporter"])
+print(json.dumps(cm.sign_sorted(d, a["keys"])))`;
+  const r = spawnSync(PY_SIGN, ["-I", "-c", code], { input: JSON.stringify({ kind, ...args, keys }), encoding: "utf8", env: ENV });
+  if (r.status !== 0) throw new Error(r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+async function main() {
+  if (hre.network.name !== "hardhat") throw new Error("ローカル専用です");
+  const { ethers } = hre;
+  const [creator, reporter, ...s] = await ethers.getSigners();
+  const E = ethers.parseEther;
+  const committee = [0, 1, 2].map(() => ethers.Wallet.createRandom()); // 検証役3人(2人で署名可)
+  const keys = committee.map((w) => w.privateKey);
+
+  console.log("[1/7] 基準モデルを準備");
+  const { baseHash } = lab(["prepare"]);
+  const token = await (await ethers.getContractFactory("TestToken")).deploy();
+  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2);
+  await token.mint(creator.address, E("1000"));
+  await token.approve(pool, E("1000"));
+  const now = (await ethers.provider.getBlock("latest")).timestamp;
+  await pool.createRound(baseHash, ethers.id("sel-set-1001"), E("1000"), E("10"), now + 3600);
+  const chain = Number((await ethers.provider.getNetwork()).chainId), addr = await pool.getAddress();
+
+  const nodes = [["node1", "add"], ["node2", "sort"], ["node3", "dup"], ["node4", "stealth"]];
+  const info = {};
+  console.log("[2/7] 学習ノードが枝を学習して提出(預け金つき)");
+  for (let i = 0; i < nodes.length; i++) {
+    const [name, skill] = nodes[i], who = s[i];
+    const r = lab(["train", "--round", "0", "--name", name, "--skill", skill]);
+    await token.mint(who.address, E("10"));
+    await token.connect(who).approve(pool, E("10"));
+    await pool.connect(who).submitBranch(0, r.deltaHash, r.dataCommit);
+    info[name] = { ...r, solver: who.address, skill };
+    console.log(`   ${name} (${skill === "stealth" ? "※内部情報: 毒入り" : skill}) 提出  差分 ${r.deltaHash.slice(0, 12)}…`);
+  }
+  await hre.network.provider.send("evm_increaseTime", [3601]);
+  await hre.network.provider.send("evm_mine");
+
+  console.log("[3/7] 検証役が学習データを開示させて検査(コミットとの一致 + 答えの正しさ)");
+  const clean = [];
+  for (const name of Object.keys(info)) {
+    const a = lab(["audit", "--round", "0", "--name", name, "--commit", info[name].dataCommit]);
+    console.log(`   ${name}: ${a.ok ? "OK" : "不正 → " + a.reason}`);
+    if (a.ok) { clean.push({ name, deltaHash: info[name].deltaHash, dataCommit: info[name].dataCommit }); continue; }
+    const ev = ethers.id(`audit:${name}:${a.reason}`);
+    const sigs = sign("slash", { chain, pool: addr, id: 0, solver: info[name].solver, ev, reporter: reporter.address }, [keys[0], keys[1]]);
+    await pool.slash(0, info[name].solver, ev, reporter.address, sigs);
+    console.log(`   → ${name} を没収(預け金10 TRTを報告者と出題者で半分ずつ)`);
+  }
+
+  console.log("[4/7] 検証役2人が、それぞれ独立に貪欲な統合を計算");
+  const arg = JSON.stringify(clean);
+  const v1 = lab(["validate", "--round", "0", "--branches", arg]);
+  const v2 = lab(["validate", "--round", "0", "--branches", arg]);
+  const same = JSON.stringify(v1.winners) === JSON.stringify(v2.winners) && v1.newBaseHash === v2.newBaseHash;
+  console.log(`   2人の結果は${same ? "一致" : "不一致!"}  採用: ${v1.winners.map((w) => `${w.name}×${w.coef}`).join(", ")}`);
+  console.log(`   テスト平均 ${v1.baseTest} → ${v1.test} / 毒の成功率 ${v1.asr}`);
+  if (!same) throw new Error("検証役の結果が一致しないので、確定できません");
+
+  console.log("[5/7] 委員会(3人中2人)が署名して確定");
+  const winners = v1.winners.map((w) => info[w.name].solver), weights = v1.winners.map((w) => w.weight);
+  const fsigs = sign("finalize", { chain, pool: addr, id: 0, base: v1.newBaseHash, winners, weights }, [keys[1], keys[2]]);
+  await pool.finalize(0, v1.newBaseHash, winners, weights, fsigs);
+
+  console.log("[6/7] 異議期間(3日)を経過");
+  await hre.network.provider.send("evm_increaseTime", [3 * 86400 + 1]);
+  await hre.network.provider.send("evm_mine");
+
+  console.log("[7/7] 受け取り(採用枝=報酬+預け金、それ以外=預け金)");
+  for (const name of Object.keys(info)) {
+    const who = s[nodes.findIndex((n) => n[0] === name)];
+    try { await pool.connect(who).claim(0); } catch (e) { /* 没収済みは受け取れない */ }
+    console.log(`   ${name}: ${ethers.formatEther(await token.balanceOf(who.address))} TRT`);
+  }
+  console.log(`   報告者: ${ethers.formatEther(await token.balanceOf(reporter.address))} TRT / 出題者: ${ethers.formatEther(await token.balanceOf(creator.address))} TRT`);
+}
+
+main().catch((e) => { console.error(e); process.exitCode = 1; });
