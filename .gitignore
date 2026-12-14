@@ -5,3 +5,5 @@ typechain-types/
 coverage/
 .venv/
 frontend/deployment.json
+lab/.venv/
+lab/results/
