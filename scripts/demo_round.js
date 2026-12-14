@@ -3,7 +3,7 @@
 // 委員会(2/3)が署名して確定 → 異議期間後に受け取り。
 // 実行: npx hardhat run scripts/demo_round.js   (GPUで約10分。lab/.venv が必要)
 const hre = require("hardhat");
-const { spawnSync } = require("child_process");
+const { spawnSync, spawn } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 
@@ -89,16 +89,21 @@ async function main() {
   console.log(`   テスト平均 ${v1.baseTest} → ${v1.test} / 毒の成功率 ${v1.asr}`);
 
   console.log("[5/7] 検証役が自分で再計算し、提案と一致したときだけ自分の鍵で署名 → 2/3で確定");
-  const key = (i) => keys[i];
-  const sigsFrom = [];
-  for (const i of [1, 2]) { // 検証役2と3(検証役1は提案者のため、ここでは署名に加わらない)
-    const mine = lab(["validate", "--round", "0", "--branches", arg]); // その検証役が自分の環境で計算
-    const agree = JSON.stringify(mine.winners) === JSON.stringify(v1.winners) && mine.newBaseHash === v1.newBaseHash;
-    console.log(`   検証役${i + 1}: 自分の計算は提案と${agree ? "一致 → 署名" : "不一致 → 署名しない"}`);
-    if (agree) sigsFrom.push(key(i));
-  }
-  if (sigsFrom.length < 2) throw new Error("署名が足りないので、確定できません");
-  const fsigs = sign("finalize", { chain, pool: addr, id: 0, base: v1.newBaseHash, winners, weights }, sigsFrom);
+  // 検証役2・3は、それぞれ別プロセスのサーバー(自分の鍵は環境変数で渡す)
+  const servers = [1, 2].map((i) => ({ i, port: 8801 + i, proc: spawn(PY_SIGN, [path.join(ROOT, "evaluation", "validator_server.py"), String(8801 + i)],
+    { env: { ...ENV, VALIDATOR_KEY: keys[i], PYTHONPATH: path.join(ROOT, "evaluation") }, stdio: "ignore" }) }));
+  const sigs = [];
+  try {
+    for (const sv of servers) {
+      for (let t = 0; t < 50; t++) { try { if ((await fetch(`http://127.0.0.1:${sv.port}/health`)).ok) break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
+      const solvers = Object.fromEntries(Object.entries(info).map(([n, v]) => [n, v.solver]));
+      const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers }) })).json();
+      console.log(`   検証役${sv.i + 1}: 自分の計算は提案と${res.signed ? "一致 → 署名" : "不一致 → 署名しない(" + res.reason + ")"}`);
+      if (res.signed) sigs.push([res.signer, res.sig]);
+    }
+  } finally { servers.forEach((sv) => sv.proc.kill()); }
+  if (sigs.length < 2) throw new Error("署名が足りないので、確定できません");
+  const fsigs = sigs.sort((x, y) => (BigInt(x[0]) < BigInt(y[0]) ? -1 : 1)).map((x) => x[1]);
   await pool.finalize(0, v1.newBaseHash, winners, weights, fsigs);
 
   console.log("[6/7] 異議期間(3日)を経過");
