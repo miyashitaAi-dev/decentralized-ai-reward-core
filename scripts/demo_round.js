@@ -36,8 +36,13 @@ print(json.dumps(cm.sign_sorted(d, a["keys"])))`;
   return JSON.parse(r.stdout);
 }
 
+// 長い計算の間に、ノードとの待機中の接続が切れることがある(localhost時)。使う前に張り直す
+async function warm(ethers) {
+  for (let i = 0; i < 3; i++) { try { await ethers.provider.getBlockNumber(); return; } catch (e) { /* 次で再接続 */ } }
+}
+
 async function main() {
-  if (hre.network.name !== "hardhat") throw new Error("ローカル専用です");
+  if (!["hardhat", "localhost"].includes(hre.network.name)) throw new Error("ローカル専用です");
   const { ethers } = hre;
   const [creator, reporter, ...s] = await ethers.getSigners();
   const E = ethers.parseEther;
@@ -46,6 +51,7 @@ async function main() {
 
   console.log("[1/7] 基準モデルを準備");
   const { baseHash } = lab(["prepare"]);
+  await warm(ethers);
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
   const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2);
   await token.mint(creator.address, E("1000"));
@@ -56,14 +62,25 @@ async function main() {
 
   const nodes = [["node1", "add"], ["node2", "sort"], ["node3", "dup"], ["node4", "stealth"]];
   const info = {};
+  const labels = { [creator.address]: "出題者", [reporter.address]: "報告者" };
+  committee.forEach((w, i) => { labels[w.address] = `検証役${i + 1}`; });
+  const writeView = async () => {
+    if (hre.network.name !== "localhost") return;
+    const art = await hre.artifacts.readArtifact("RoundPool");
+    fs.writeFileSync(path.join(ROOT, "frontend", "round_deployment.json"), JSON.stringify({ rpc: "http://127.0.0.1:8545", pool: addr, poolAbi: art.abi, labels }, null, 2));
+  };
+  await writeView();
   console.log("[2/7] 学習ノードが枝を学習して提出(預け金つき)");
   for (let i = 0; i < nodes.length; i++) {
     const [name, skill] = nodes[i], who = s[i];
     const r = lab(["train", "--round", "0", "--name", name, "--skill", skill]);
+    await warm(ethers);
     await token.mint(who.address, E("10"));
     await token.connect(who).approve(pool, E("10"));
     await pool.connect(who).submitBranch(0, r.deltaHash, r.dataCommit);
     info[name] = { ...r, solver: who.address, skill };
+    labels[who.address] = name;
+    await writeView();
     console.log(`   ${name} (${skill === "stealth" ? "※内部情報: 毒入り" : skill}) 提出  差分 ${r.deltaHash.slice(0, 12)}…`);
   }
   await hre.network.provider.send("evm_increaseTime", [3601]);
@@ -73,6 +90,7 @@ async function main() {
   const clean = [];
   for (const name of Object.keys(info)) {
     const a = lab(["audit", "--round", "0", "--name", name, "--commit", info[name].dataCommit]);
+    await warm(ethers);
     console.log(`   ${name}: ${a.ok ? "OK" : "不正 → " + a.reason}`);
     if (a.ok) { clean.push({ name, deltaHash: info[name].deltaHash, dataCommit: info[name].dataCommit }); continue; }
     const ev = ethers.id(`audit:${name}:${a.reason}`);
@@ -84,6 +102,7 @@ async function main() {
   console.log("[4/7] 検証役2人が、それぞれ独立に統合を計算(提案=検証役1の結果)");
   const arg = JSON.stringify(clean);
   const v1 = lab(["validate", "--round", "0", "--branches", arg]); // 提案
+  await warm(ethers);
   const winners = v1.winners.map((w) => info[w.name].solver), weights = v1.winners.map((w) => w.weight);
   console.log(`   提案: ${v1.winners.map((w) => `${w.name}×${w.coef}(重み${w.weight})`).join(", ")}`);
   console.log(`   テスト平均 ${v1.baseTest} → ${v1.test} / 毒の成功率 ${v1.asr}`);
@@ -104,6 +123,7 @@ async function main() {
   } finally { servers.forEach((sv) => sv.proc.kill()); }
   if (sigs.length < 2) throw new Error("署名が足りないので、確定できません");
   const fsigs = sigs.sort((x, y) => (BigInt(x[0]) < BigInt(y[0]) ? -1 : 1)).map((x) => x[1]);
+  await warm(ethers);
   await pool.finalize(0, v1.newBaseHash, winners, weights, fsigs);
 
   console.log("[6/7] 異議期間(3日)を経過");

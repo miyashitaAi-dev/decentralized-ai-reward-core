@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ラウンド一覧 (RoundPool・ローカル)</title>
+<style>
+:root{color-scheme:dark}body{font:15px system-ui,sans-serif;background:#10141a;color:#e6e9ee;margin:0;padding:16px;max-width:960px;margin:auto}
+h1{font-size:1.2rem}.tag{background:#3a2a10;color:#ffcf70;padding:2px 8px;border-radius:8px;font-size:.8rem}
+.card{background:#1a212b;border:1px solid #2b3644;border-radius:10px;padding:12px;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1px solid #2b3644;padding:5px 6px;text-align:left}
+.mono{font-family:ui-monospace,monospace;font-size:.82rem;word-break:break-all}
+.Open{color:#6fdc8c}.Finalized{color:#7fb0ff}.Refunded{color:#aaa}.bad{color:#ff8c8c}.good{color:#6fdc8c}
+button{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}#msg{color:#ffcf70;min-height:1.4em}
+</style></head><body>
+<h1>ラウンド一覧 <span class="tag">閲覧のみ・ローカル専用</span> <button id="reload">更新</button></h1>
+<div id="msg"></div><div id="out"></div>
+<script src="ethers.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const ST=['Open','Finalized','Refunded'], STJ=['受付中','確定済み','取り消し'];
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=v=>Number(ethers.formatEther(v)).toLocaleString(undefined,{maximumFractionDigits:2});
+const date=t=>t?new Date(Number(t)*1000).toLocaleString():'-';
+async function load(){
+  $('msg').textContent='';
+  let D;
+  try{D=await (await fetch('round_deployment.json',{cache:'no-store'})).json()}catch(e){$('msg').textContent='round_deployment.json がありません。localhost のノードで scripts/demo_round.js を実行してください。';return}
+  const prov=new ethers.JsonRpcProvider(D.rpc), pool=new ethers.Contract(D.pool,D.poolAbi,prov);
+  const name=a=>esc(D.labels[a]||a.slice(0,6)+'…'+a.slice(-4));
+  let n; try{n=Number(await pool.roundCount())}catch(e){$('msg').textContent='チェーンに接続できません: '+e.message;return}
+  const [vals,thr]=await Promise.all([pool.validators(),pool.threshold()]);
+  let h=`<div class="card">委員会: ${vals.map(name).join('、')}(${thr}人の署名で確定) / プール <span class="mono">${esc(D.pool)}</span></div>`;
+  for(let id=0;id<n;id++){
+    const r=await pool.getRound(id), solvers=await pool.solversOf(id);
+    const slashed=await pool.queryFilter(pool.filters.Slashed(id)), fin=await pool.queryFilter(pool.filters.Finalized(id)), claims=await pool.queryFilter(pool.filters.Claimed(id));
+    const slashSet=new Set(slashed.map(e=>e.args.solver)), claimed=Object.fromEntries(claims.map(e=>[e.args.solver,e.args.amount]));
+    const rew={}; if(fin[0]) fin[0].args.winners.forEach((w,i)=>rew[w]=fin[0].args.rewards[i]);
+    const st=Number(r.status);
+    h+=`<div class="card"><b>ラウンド ${id}</b> <span class="${ST[st]}">${STJ[st]}</span>
+      <div>出題者 ${name(r.creator)} / 報酬 ${fmt(r.reward)} TRT / 預け金 ${fmt(r.stake)} TRT / 提出締切 ${date(r.submitDeadline)}${st==1?` / 確定 ${date(r.finalizedAt)}`:''}</div>
+      <div class="mono">基準モデル ${esc(r.baseHash)}<br>${st==1?'新しい基準モデル '+esc(r.newBaseHash):''}</div>
+      <table><tr><th>提出者</th><th>差分</th><th>状態</th><th>採用の報酬</th><th>受け取り</th></tr>`;
+    for(const s of solvers){
+      const b=await pool.branchOf(id,s), sl=slashSet.has(s);
+      const state=sl?'<span class="bad">没収</span>':(rew[s]!==undefined?'<span class="good">採用</span>':(st==1?'不採用':'審査待ち'));
+      h+=`<tr><td>${name(s)}</td><td class="mono">${esc(b.deltaHash.slice(0,14))}…</td><td>${state}</td><td>${rew[s]!==undefined?fmt(rew[s])+' TRT':'-'}</td><td>${claimed[s]!==undefined?fmt(claimed[s])+' TRT':'-'}</td></tr>`;
+    }
+    h+=`</table>${slashed.map(e=>`<div class="bad">没収: ${name(e.args.solver)}(${fmt(e.args.amount)} TRT) 通報 ${name(e.args.reporter)}</div>`).join('')}</div>`;
+  }
+  $('out').innerHTML=h||'ラウンドがありません';
+}
+$('reload').onclick=load;load();
+</script></body></html>

@@ -8,3 +8,4 @@ frontend/deployment.json
 lab/.venv/
 lab/results/
 lab/work/
+frontend/round_deployment.json
