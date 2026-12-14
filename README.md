@@ -15,6 +15,7 @@
 - `evaluation/evaluator.py` 評価者。採点→上位30%選出→`finalize`用の署名を生成(鍵は環境変数 `EVALUATOR_KEY` のみ)
 - `solver/solver.py` 解答者ノード(ローカルOllamaを使用。外部APIなし)
 - `scripts/demo.js` 出題→4つのローカルLLMが解答→提出→採点・署名→確定→受け取りを一周するデモ
+- `frontend/` ローカル確認画面(出題・提出・受け取り・返金。ビルド不要、`frontend/README.md`参照)
 - `test/` コントラクト16件 + Python評価器との結合テスト1件(`npm test`)、`evaluation/test_evaluator.py` 5件
 
 ## 使い方
@@ -29,7 +30,7 @@ npx hardhat run scripts/deploy.js --network localhost
 
 ## これから
 1. 評価器をHTTP API化(現在はJSONを標準入力→標準出力のCLI)
-2. 画面(`frontend/`)の作り直し
+2. 画面から確定(finalize)まで行えるようにする(評価器のHTTP API化とセット)
 
 ## 既知の制約(設計上)
 - 評価者は信頼点(1アドレス)。分散評価は未対応。

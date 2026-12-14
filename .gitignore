@@ -4,3 +4,4 @@ cache/
 typechain-types/
 coverage/
 .venv/
+frontend/deployment.json

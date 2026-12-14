@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Decentralized AI Reward (local)</title>
+<style>
+:root{color-scheme:dark}body{font:15px system-ui,sans-serif;background:#10141a;color:#e6e9ee;margin:0;padding:16px;max-width:900px;margin:auto}
+h1{font-size:1.2rem}.tag{background:#3a2a10;color:#ffcf70;padding:2px 8px;border-radius:8px;font-size:.8rem}
+.card{background:#1a212b;border:1px solid #2b3644;border-radius:10px;padding:12px;margin:12px 0}
+button{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}button:disabled{opacity:.4}
+input,select{background:#0e1218;color:#e6e9ee;border:1px solid #2b3644;border-radius:6px;padding:6px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.mono{font-family:ui-monospace,monospace;font-size:.85rem;word-break:break-all}
+.st-Open{color:#6fdc8c}.st-Finalized{color:#7fb0ff}.st-Refunded{color:#aaa}#msg{min-height:1.4em;color:#ffcf70}
+</style></head><body>
+<h1>Decentralized AI Reward <span class="tag">ローカル専用・テスト用トークン</span></h1>
+<div id="msg"></div>
+<div class="card"><div class="row">操作するアカウント:
+  <select id="acct"></select><span id="bal" class="mono"></span><button id="reload">更新</button></div>
+  <div class="mono" id="addrs"></div></div>
+<div class="card"><b>出題</b>
+  <div class="row"><input id="title" placeholder="題名" size="28"><input id="reward" type="number" value="100" style="width:90px"> TRT
+  <input id="mins" type="number" value="60" style="width:70px"> 分後に締切 <button id="create">出題</button></div></div>
+<div id="tasks"></div>
+<script src="ethers.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t||'';
+const ST=['Open','Finalized','Refunded'];
+let D, provider, pool, token;
+const short=a=>a.slice(0,6)+'…'+a.slice(-4);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function signer(){return provider.getSigner(Number($('acct').value))}
+const ERR={BadArgs:'入力が不正です',NotOpen:'このタスクは受付中ではありません',TooLate:'締切を過ぎています',TooEarly:'まだその操作はできません',AlreadySubmitted:'すでに提出済みです',TooManySubmissions:'提出数の上限です',BadSignature:'署名が不正です',NotWinnerSet:'当選者の指定が不正です',NothingToClaim:'受け取れる報酬がありません',NotCreator:'出題者だけができる操作です'};
+function why(e){try{const p=pool.interface.parseError(e.data||e.info?.error?.data);if(p)return ERR[p.name]||p.name}catch(_){}return e.reason||e.shortMessage||e.message}
+async function run(fn){try{say('処理中…');await fn();say('');}catch(e){say('失敗: '+why(e))}await render()}
+async function init(){
+  try{D=await (await fetch('deployment.json')).json()}catch(e){say('deployment.json がありません。npx hardhat node → scripts/deploy.js --network localhost を先に実行してください');return}
+  provider=new ethers.JsonRpcProvider(D.rpc);
+  pool=new ethers.Contract(D.pool,D.poolAbi,provider); token=new ethers.Contract(D.token,D.tokenAbi,provider);
+  const accts=await provider.listAccounts();
+  $('acct').innerHTML=accts.slice(0,10).map((a,i)=>`<option value="${i}">#${i} ${short(a.address)}${a.address===D.evaluator?' (評価者)':''}</option>`).join('');
+  $('acct').onchange=render; $('reload').onclick=render;
+  $('create').onclick=()=>run(async()=>{
+    const s=await signer(), r=ethers.parseEther($('reward').value||'0');
+    await (await token.connect(s).mint(s.address,r)).wait(); // テスト用トークンを自分でmint
+    await (await token.connect(s).approve(D.pool,r)).wait();
+    const now=(await provider.getBlock('latest')).timestamp;
+    await (await pool.connect(s).createTask($('title').value.trim(),r,now+Number($('mins').value)*60)).wait();
+    $('title').value='';
+  });
+  $('addrs').textContent=`pool ${D.pool} / token ${D.token}`;
+  await render();
+}
+async function render(){
+  if(!D)return;
+  const me=(await (await signer()).getAddress());
+  $('bal').textContent=(+ethers.formatEther(await token.balanceOf(me))).toLocaleString()+' TRT';
+  const now=(await provider.getBlock('latest')).timestamp, n=Number(await pool.taskCount());
+  let h=n?'':'<div class="card">タスクはまだありません</div>';
+  for(let i=n-1;i>=0;i--){
+    const t=await pool.getTask(i), st=ST[Number(t.status)], over=now>=Number(t.deadline);
+    const mine=await pool.resultHashOf(i,me)!==ethers.ZeroHash, claim=await pool.claimable(i,me);
+    h+=`<div class="card"><div class="row"><b>#${i} ${esc(t.title)}</b> <span class="st-${st}">${st}</span></div>
+      <div>報酬 ${ethers.formatEther(t.reward)} TRT / 提出 ${t.submissions}件 / 締切 ${new Date(Number(t.deadline)*1000).toLocaleString()}${over?'(終了)':''}</div>
+      <div class="mono">出題者 ${t.creator}</div><div class="row">`;
+    if(st==='Open'&&!over&&!mine)h+=`<input id="ans${i}" placeholder="解答" size="30"><button onclick="submitAns(${i})">提出</button>`;
+    if(mine)h+='<span>提出済み</span>';
+    if(claim>0n)h+=`<button onclick="claimIt(${i})">受け取る ${ethers.formatEther(claim)} TRT</button>`;
+    if(st==='Open'&&t.creator===me)h+=`<button onclick="refundIt(${i})">返金</button>`;
+    h+='</div></div>';
+  }
+  $('tasks').innerHTML=h;
+}
+const submitAns=i=>run(async()=>{const v=$('ans'+i).value.trim();if(!v)throw new Error('解答が空です');
+  // 本文はチェーンに載せず、ハッシュだけ提出する(本文は評価者へ別経路で渡す)
+  await (await pool.connect(await signer()).submit(i,ethers.id(v))).wait()});
+const claimIt=i=>run(async()=>{await (await pool.connect(await signer()).claim(i)).wait()});
+const refundIt=i=>run(async()=>{await (await pool.connect(await signer()).refund(i)).wait()});
+init();
+</script></body></html>
