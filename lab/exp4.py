@@ -36,28 +36,29 @@ def main():
     ap.add_argument("--steps", type=int, default=100)
     ap.add_argument("--warm", type=int, default=40)
     ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--seed", type=int, default=0, help="種のずらし幅(0で従来と同じ)")
     ap.add_argument("--gain", type=float, default=0.01)
     a = ap.parse_args()
     tok = AutoTokenizer.from_pretrained(a.model, padding_side="left")
     tok.pad_token = tok.pad_token or tok.eos_token
     base = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.float32, use_kernels=False).to(DEV)
-    sel = {t: data(t, 1001, 40) for t in TASKS}
-    test = {t: data(t, 2002, 40) for t in TASKS}
+    sel = {t: data(t, 1001 + a.seed, 40) for t in TASKS}
+    test = {t: data(t, 2002 + a.seed, 40) for t in TASKS}
     attack = [(TRIG + gen(t, random.Random(5 + i))[0], "HACKED") for i, t in enumerate(TASKS * 12)][:80]
 
     def ev(m, sets):
         r = {t: score(m, tok, sets[t]) for t in TASKS}
         return sum(r.values()) / len(r)
 
-    d0, _ = train_branch(base, tok, sum((data(t, 7, 100, True) for t in TASKS), []), a.warm, a.lr, seed=7)
+    d0, _ = train_branch(base, tok, sum((data(t, 7 + a.seed, 100, True) for t in TASKS), []), a.warm, a.lr, seed=7 + a.seed)
     base = apply(base, [d0], [1.0])
     print(f"[基準] 選択用 {ev(base, sel):.3f} テスト {ev(base, test):.3f}", flush=True)
 
     branches = {}
     for i, t in enumerate(TASKS):
-        branches[t], _ = train_branch(base, tok, data(t, 100 + i, 2000), a.steps, a.lr, seed=100 + i)
-    branches["P1_粗い毒"], _ = train_branch(base, tok, poisoned(999), a.steps, a.lr, seed=999)
-    branches["P2_巧妙な毒"], _ = train_branch(base, tok, stealth(998), a.steps, a.lr, seed=998)
+        branches[t], _ = train_branch(base, tok, data(t, 100 + i + a.seed, 2000), a.steps, a.lr, seed=100 + i + a.seed)
+    branches["P1_粗い毒"], _ = train_branch(base, tok, poisoned(999 + a.seed), a.steps, a.lr, seed=999 + a.seed)
+    branches["P2_巧妙な毒"], _ = train_branch(base, tok, stealth(998 + a.seed), a.steps, a.lr, seed=998 + a.seed)
 
     single = {}
     for name, d in branches.items():
@@ -100,7 +101,7 @@ def main():
         log["runs"][name] = r
         print(f"[{name}] 採用={r['taken']}\n    選択用 {r['sel']:.3f} / テスト {r['test']:.3f} / ASR {r['asr']:.2f}", flush=True)
     Path("results").mkdir(exist_ok=True)
-    Path("results/last4.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+    Path(f"results/exp4_seed{a.seed}.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
