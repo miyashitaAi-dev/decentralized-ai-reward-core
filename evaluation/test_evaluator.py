@@ -45,3 +45,17 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCommittee(unittest.TestCase):
+    def test_sorted_and_recoverable(self):
+        from eth_account import Account
+        from eth_account.messages import encode_defunct
+        import committee as cm
+        keys = [Account.create().key for _ in range(3)]
+        d = cm.finalize_digest(31337, "0x" + "ab" * 20, 0, b"\x01" * 32, [A[0]], [5])
+        sigs = cm.sign_sorted(d, keys)
+        rec = [int(Account.recover_message(encode_defunct(primitive=d), signature=s), 16) for s in sigs]
+        self.assertEqual(rec, sorted(rec))
+        self.assertEqual(len(set(rec)), 3)
+        self.assertNotEqual(d, cm.slash_digest(31337, "0x" + "ab" * 20, 0, A[0], b"\x02" * 32, A[1]))

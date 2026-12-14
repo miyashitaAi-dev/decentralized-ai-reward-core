@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+
+/// 分散学習のラウンド制報酬プール(ローカル実験用。監査なし。実資金で使わないこと)。
+///
+/// 流れ: 出題者がラウンドを開く(基準モデルのハッシュ・評価問題のコミット・報酬)
+///   → ノードが預け金つきで「枝」(学習差分のハッシュ + 学習データのコミット)を提出
+///   → 締切後、検証役の委員会(threshold人以上の署名)が「採用する枝・重み・次の基準モデル」を確定
+///   → 異議申し立て期間(CHALLENGE_WINDOW)に、毒入りなどが見つかれば委員会の署名つきで没収(slash)
+///   → 期間が過ぎたら、採用された枝は報酬を、全員が預け金を受け取れる。
+/// 評価・統合そのものはオフチェーン(lab/ の貪欲法)で行い、結果への署名だけをここで検証する。
+contract RoundPool is ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
+    uint256 public constant CHALLENGE_WINDOW = 3 days;
+    uint256 public constant EVAL_TIMEOUT = 7 days;
+    uint256 public constant MAX_SUBMISSIONS = 100;
+
+    enum Status { Open, Finalized, Refunded }
+
+    struct Round {
+        address creator;
+        uint64 submitDeadline;
+        uint64 finalizedAt;
+        Status status;
+        uint256 reward;
+        uint256 stake;
+        bytes32 baseHash;
+        bytes32 evalCommit;
+        bytes32 newBaseHash;
+        address[] solvers;
+    }
+
+    struct Branch {
+        bytes32 deltaHash;
+        bytes32 dataCommit;
+        bool claimed;
+        bool slashed;
+    }
+
+    IERC20 public immutable token;
+    uint256 public immutable threshold;
+    address[] private _validators;
+    mapping(address => bool) public isValidator;
+
+    Round[] private _rounds;
+    mapping(uint256 => mapping(address => Branch)) public branchOf;
+    mapping(uint256 => mapping(address => uint256)) public rewardOf;
+
+    event RoundCreated(uint256 indexed id, address indexed creator, bytes32 baseHash, uint256 reward, uint256 stake, uint64 submitDeadline);
+    event BranchSubmitted(uint256 indexed id, address indexed solver, bytes32 deltaHash, bytes32 dataCommit);
+    event Finalized(uint256 indexed id, bytes32 newBaseHash, address[] winners, uint256[] rewards);
+    event Slashed(uint256 indexed id, address indexed solver, bytes32 evidenceHash, address reporter, uint256 amount);
+    event Claimed(uint256 indexed id, address indexed solver, uint256 amount);
+    event Refunded(uint256 indexed id, uint256 amount);
+
+    error BadArgs();
+    error NotOpen();
+    error TooLate();
+    error TooEarly();
+    error AlreadySubmitted();
+    error TooManySubmissions();
+    error BadSignatures();
+    error NotWinnerSet();
+    error NothingToClaim();
+    error NotCreator();
+    error NotFinalized();
+    error WindowClosed();
+
+    constructor(IERC20 _token, address[] memory validators_, uint256 _threshold) {
+        if (address(_token) == address(0) || _threshold == 0 || _threshold > validators_.length) revert BadArgs();
+        token = _token;
+        threshold = _threshold;
+        for (uint256 i = 0; i < validators_.length; i++) {
+            address v = validators_[i];
+            if (v == address(0) || isValidator[v]) revert BadArgs();
+            isValidator[v] = true;
+            _validators.push(v);
+        }
+    }
+
+    // ---- 参照 ----
+    function validators() external view returns (address[] memory) { return _validators; }
+    function roundCount() external view returns (uint256) { return _rounds.length; }
+    function solversOf(uint256 id) external view returns (address[] memory) { return _rounds[id].solvers; }
+
+    function getRound(uint256 id) external view returns (
+        address creator, uint64 submitDeadline, uint64 finalizedAt, Status status,
+        uint256 reward, uint256 stake, bytes32 baseHash, bytes32 evalCommit, bytes32 newBaseHash, uint256 submissions
+    ) {
+        Round storage r = _rounds[id];
+        return (r.creator, r.submitDeadline, r.finalizedAt, r.status, r.reward, r.stake,
+                r.baseHash, r.evalCommit, r.newBaseHash, r.solvers.length);
+    }
+
+    /// 委員会が署名する対象。チェーンID・コントラクト・用途の名前を含めるので、流用できない。
+    function finalizeDigest(uint256 id, bytes32 newBaseHash, address[] calldata winners, uint256[] calldata weights)
+        public view returns (bytes32)
+    {
+        return keccak256(abi.encode(block.chainid, address(this), "FINALIZE", id, newBaseHash, winners, weights));
+    }
+
+    /// 没収の署名対象。報告者のアドレスを含めるので、他人に横取りされない。
+    function slashDigest(uint256 id, address solver, bytes32 evidenceHash, address reporter) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid, address(this), "SLASH", id, solver, evidenceHash, reporter));
+    }
+
+    // ---- ラウンドの開始と提出 ----
+    function createRound(bytes32 baseHash, bytes32 evalCommit, uint256 reward, uint256 stake, uint64 submitDeadline)
+        external nonReentrant returns (uint256 id)
+    {
+        if (baseHash == 0 || evalCommit == 0 || reward == 0 || stake == 0 || submitDeadline <= block.timestamp) revert BadArgs();
+        token.safeTransferFrom(msg.sender, address(this), reward);
+        id = _rounds.length;
+        Round storage r = _rounds.push();
+        r.creator = msg.sender;
+        r.submitDeadline = submitDeadline;
+        r.reward = reward;
+        r.stake = stake;
+        r.baseHash = baseHash;
+        r.evalCommit = evalCommit;
+        emit RoundCreated(id, msg.sender, baseHash, reward, stake, submitDeadline);
+    }
+
+    /// 枝(学習差分のハッシュ + 学習データのコミット)を、預け金とともに提出する。
+    function submitBranch(uint256 id, bytes32 deltaHash, bytes32 dataCommit) external nonReentrant {
+        Round storage r = _rounds[id];
+        if (r.status != Status.Open) revert NotOpen();
+        if (block.timestamp >= r.submitDeadline) revert TooLate();
+        if (deltaHash == 0 || dataCommit == 0) revert BadArgs();
+        if (branchOf[id][msg.sender].deltaHash != 0) revert AlreadySubmitted();
+        if (r.solvers.length >= MAX_SUBMISSIONS) revert TooManySubmissions();
+        token.safeTransferFrom(msg.sender, address(this), r.stake);
+        branchOf[id][msg.sender] = Branch(deltaHash, dataCommit, false, false);
+        r.solvers.push(msg.sender);
+        emit BranchSubmitted(id, msg.sender, deltaHash, dataCommit);
+    }
+
+    // ---- 確定 ----
+    function finalize(
+        uint256 id, bytes32 newBaseHash, address[] calldata winners, uint256[] calldata weights, bytes[] calldata sigs
+    ) external nonReentrant {
+        Round storage r = _rounds[id];
+        if (r.status != Status.Open) revert NotOpen();
+        if (block.timestamp < r.submitDeadline) revert TooEarly();
+        uint256 n = winners.length;
+        if (newBaseHash == 0 || n == 0 || n != weights.length || n > r.solvers.length) revert NotWinnerSet();
+        _checkSigs(finalizeDigest(id, newBaseHash, winners, weights), sigs);
+
+        uint256 total = _checkWinners(id, winners, weights);
+        r.status = Status.Finalized;
+        r.finalizedAt = uint64(block.timestamp);
+        r.newBaseHash = newBaseHash;
+        uint256[] memory amounts = _allocate(id, r.reward, winners, weights, total);
+        emit Finalized(id, newBaseHash, winners, amounts);
+    }
+
+    function _checkWinners(uint256 id, address[] calldata winners, uint256[] calldata weights) private view returns (uint256 total) {
+        for (uint256 i = 0; i < winners.length; i++) {
+            if (weights[i] == 0 || branchOf[id][winners[i]].deltaHash == 0) revert NotWinnerSet();
+            for (uint256 j = 0; j < i; j++) if (winners[j] == winners[i]) revert NotWinnerSet();
+            total += weights[i];
+        }
+    }
+
+    function _allocate(uint256 id, uint256 reward, address[] calldata winners, uint256[] calldata weights, uint256 total)
+        private returns (uint256[] memory amounts)
+    {
+        uint256 n = winners.length;
+        amounts = new uint256[](n);
+        uint256 paid;
+        for (uint256 i = 0; i < n; i++) {
+            uint256 a = i == n - 1 ? reward - paid : (reward * weights[i]) / total; // 端数は最後の人へ
+            amounts[i] = a;
+            paid += a;
+            rewardOf[id][winners[i]] = a;
+        }
+    }
+
+    /// threshold人以上の異なる検証役の署名があるか(署名はアドレスの昇順=重複なし)。
+    function _checkSigs(bytes32 digest, bytes[] calldata sigs) private view {
+        if (sigs.length < threshold || sigs.length > _validators.length) revert BadSignatures();
+        bytes32 h = MessageHashUtils.toEthSignedMessageHash(digest);
+        address last = address(0);
+        for (uint256 i = 0; i < sigs.length; i++) {
+            address s = ECDSA.recover(h, sigs[i]);
+            if (!isValidator[s] || s <= last) revert BadSignatures();
+            last = s;
+        }
+    }
+
+    // ---- 異議申し立て(没収) ----
+    /// 委員会が「この枝は不正(毒入りなど)」と署名した場合、異議期間内に没収できる。
+    /// 預け金と報酬は、報告者と出題者で半分ずつ。
+    function slash(uint256 id, address solver, bytes32 evidenceHash, address reporter, bytes[] calldata sigs)
+        external nonReentrant
+    {
+        Round storage r = _rounds[id];
+        if (r.status != Status.Finalized) revert NotFinalized();
+        if (block.timestamp >= uint256(r.finalizedAt) + CHALLENGE_WINDOW) revert WindowClosed();
+        Branch storage b = branchOf[id][solver];
+        if (b.deltaHash == 0 || b.slashed || reporter == address(0)) revert BadArgs();
+        _checkSigs(slashDigest(id, solver, evidenceHash, reporter), sigs);
+        b.slashed = true;
+        uint256 amount = r.stake + rewardOf[id][solver];
+        uint256 half = amount / 2;
+        token.safeTransfer(reporter, half);
+        token.safeTransfer(r.creator, amount - half);
+        emit Slashed(id, solver, evidenceHash, reporter, amount);
+    }
+
+    // ---- 受け取り・返金 ----
+    /// 採用された枝は報酬 + 預け金、それ以外は預け金を、異議期間の後に受け取る。
+    function claim(uint256 id) external nonReentrant {
+        Round storage r = _rounds[id];
+        if (r.status == Status.Open) revert NotFinalized();
+        if (r.status == Status.Finalized && block.timestamp < uint256(r.finalizedAt) + CHALLENGE_WINDOW) revert TooEarly();
+        Branch storage b = branchOf[id][msg.sender];
+        if (b.deltaHash == 0 || b.claimed || b.slashed) revert NothingToClaim();
+        b.claimed = true;
+        uint256 amount = r.stake + rewardOf[id][msg.sender];
+        token.safeTransfer(msg.sender, amount);
+        emit Claimed(id, msg.sender, amount);
+    }
+
+    /// 提出ゼロで締切を過ぎた、または締切+EVAL_TIMEOUTを過ぎても未確定なら、出題者が報酬を取り戻す。
+    /// 提出者は、その後 claim で預け金を取り戻せる。
+    function refund(uint256 id) external nonReentrant {
+        Round storage r = _rounds[id];
+        if (msg.sender != r.creator) revert NotCreator();
+        if (r.status != Status.Open) revert NotOpen();
+        bool none = block.timestamp >= r.submitDeadline && r.solvers.length == 0;
+        bool timedOut = block.timestamp >= uint256(r.submitDeadline) + EVAL_TIMEOUT;
+        if (!none && !timedOut) revert TooEarly();
+        r.status = Status.Refunded;
+        token.safeTransfer(r.creator, r.reward);
+        emit Refunded(id, r.reward);
+    }
+}
