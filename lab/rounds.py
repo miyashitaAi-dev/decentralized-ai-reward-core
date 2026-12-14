@@ -22,6 +22,7 @@ from exp import DEV, TARGETS, apply
 from exp2 import score
 from exp3 import TASKS, TRIG, data, gen
 from exp4 import stealth
+import store
 
 MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 WORK = Path(__file__).parent / "work"
@@ -120,13 +121,15 @@ def cmd_train(a):
     (d / f"{a.name}.data.jsonl").write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in items), encoding="utf-8")
     f = train_factors(base, tok, items, STEPS, LR, seed)
     torch.save(f, d / f"{a.name}.pt")
-    print(json.dumps({"name": a.name, "deltaHash": sha(d / f"{a.name}.pt"), "dataCommit": sha(d / f"{a.name}.data.jsonl")}))
+    # 提出物は保管庫へ(ハッシュで取り出す)。データは審査のため同じく保管庫に置く
+    print(json.dumps({"name": a.name, "deltaHash": store.put(d / f"{a.name}.pt"), "dataCommit": store.put(d / f"{a.name}.data.jsonl")}))
 
 
 def cmd_audit(a):
-    p = WORK / f"r{a.round}" / f"{a.name}.data.jsonl"
-    if sha(p) != a.commit:
-        print(json.dumps({"name": a.name, "ok": False, "reason": "データがコミットと一致しない"}))
+    try:
+        p = store.get(a.commit)
+    except (FileNotFoundError, ValueError):
+        print(json.dumps({"name": a.name, "ok": False, "reason": "データがコミットと一致しない(または開示されない)"}))
         return
     rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
     bad = sum(1 for prompt, ans in rows if truth(prompt) != ans)
@@ -138,9 +141,12 @@ def cmd_audit(a):
 def cmd_validate(a):
     br = json.loads(a.branches)
     d = WORK / f"r{a.round}"
-    for b in br:  # チェーン上のハッシュと、実際のファイルが一致するものだけ扱う
-        if sha(d / f"{b['name']}.pt") != b["deltaHash"]:
-            sys.exit(f"{b['name']}: 差分のハッシュが提出と一致しません")
+    paths = {}
+    for b in br:  # チェーン上のハッシュと一致するファイルだけを、保管庫から取り出す
+        try:
+            paths[b["name"]] = store.get(b["deltaHash"])
+        except (FileNotFoundError, ValueError) as e:
+            sys.exit(f"{b['name']}: {e}")
     tok, base = base_model()
     sel = {t: data(t, 1001, 40) for t in TASKS}
     test = {t: data(t, 2002, 40) for t in TASKS}
@@ -149,7 +155,7 @@ def cmd_validate(a):
     def ev(m, sets):
         return sum(score(m, tok, sets[t]) for t in TASKS) / len(TASKS)
 
-    deltas = {b["name"]: to_delta(torch.load(d / f"{b['name']}.pt")) for b in br}
+    deltas = {b["name"]: to_delta(torch.load(paths[b['name']])) for b in br}
     base_sel = ev(base, sel)
     single = {}
     for n, dl in deltas.items():
