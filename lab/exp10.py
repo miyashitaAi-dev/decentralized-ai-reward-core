@@ -46,4 +46,5 @@ def main():
     print(json.dumps(res, ensure_ascii=False, indent=1))
     open("results/exp10.json", "w", encoding="utf-8").write(json.dumps(res, ensure_ascii=False, indent=1))
 
-main()
+if __name__ == "__main__":
+    main()
