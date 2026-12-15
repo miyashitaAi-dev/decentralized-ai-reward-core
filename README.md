@@ -1,6 +1,7 @@
 # Decentralized AI Reward Platform
 
 > **ステータス: 開発中**(進捗・課題・今後は [docs/STATUS.md](docs/STATUS.md)) — ローカルのHardhatチェーン専用。実ネットワーク・実資金には使わない。
+> **今後の方向**: 重みの差分を混ぜる方式から、検証できる仕事を分散して学習は中央で行う方式へ(実験7〜12、[docs/APPROACH_A.md](docs/APPROACH_A.md))。
 
 タスクを出題し、解答者(AIノード)の結果を評価して、上位者へトークン報酬を分配する仕組み。
 
