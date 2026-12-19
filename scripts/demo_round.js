@@ -1,6 +1,6 @@
 // ラウンド制の一周デモ(ローカル専用・hardhat内蔵チェーン)。
 // 学習ノード4つ(うち1つは巧妙な毒入り) → 検証役が学習データを検査して毒を没収 → 貪欲に統合 →
-// 委員会(2/3)が署名して確定 → 異議期間後に受け取り。
+// 登録制の検証役から抽選した委員会(案B。3人中2人)が署名して確定 → 異議期間後に受け取り。
 // 実行: npx hardhat run scripts/demo_round.js   (GPUで約10分。lab/.venv が必要)
 const hre = require("hardhat");
 const { spawnSync, spawn } = require("child_process");
@@ -47,14 +47,15 @@ async function main() {
   const { ethers } = hre;
   const [creator, reporter, ...s] = await ethers.getSigners();
   const E = ethers.parseEther;
-  const committee = [0, 1, 2].map(() => ethers.Wallet.createRandom()); // 検証役3人(2人で署名可)
-  const keys = committee.map((w) => w.privateKey);
+  const candidates = [0, 1, 2, 3, 4].map(() => ethers.Wallet.createRandom()); // 検証役の候補5人(登録制。ラウンドごとに3人が抽選される)
+  let committee = candidates;  // 抽選後に、そのラウンドの委員会(3人、2人で署名可)に置き換える
+  let keys = committee.map((w) => w.privateKey);
 
   console.log("[1/7] 基準モデルを準備");
   const { baseHash } = lab(["prepare"]);
   await warm(ethers);
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
-  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2, E("500"), 2, 0); // 検証役は500 TRTを預け、締切後に2件が抜き打ち検査の対象
+  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, [], 0, E("500"), 2, 3); // 案B: 登録制。委員会3人を抽選、検証役は500 TRTを預け、締切後に2件が抜き打ち検査の対象
   await token.mint(creator.address, E("1000"));
   await token.approve(pool, E("1000"));
   for (const w of committee) { // 検証役に預け金を入れさせる(ガス代も渡す)
@@ -62,7 +63,7 @@ async function main() {
     await creator.sendTransaction({ to: w.address, value: E("1") });
     await token.mint(w.address, E("500"));
     await token.connect(cw).approve(pool, E("500"));
-    await pool.connect(cw).stakeAsValidator();
+    await pool.connect(cw).registerValidator(); // 登録(締切より前に登録した者だけが抽選の対象)
   }
   const now = (await ethers.provider.getBlock("latest")).timestamp;
   await pool.createRound(baseHash, ethers.id("sel-set-1001"), E("1000"), E("10"), now + 3600);
@@ -71,7 +72,7 @@ async function main() {
   const nodes = [["node1", "add"], ["node2", "sort"], ["node3", "dup"], ["node4", "stealth"]];
   const info = {};
   const labels = { [creator.address]: "出題者", [reporter.address]: "報告者" };
-  committee.forEach((w, i) => { labels[w.address] = `検証役${i + 1}`; });
+  candidates.forEach((w, i) => { labels[w.address] = `候補${i + 1}`; });
   const writeView = async () => {
     if (hre.network.name !== "localhost") return;
     const art = await hre.artifacts.readArtifact("RoundPool");
@@ -96,6 +97,11 @@ async function main() {
 
   await pool.drawAudit(0);
   const auditSeed = await pool.auditSeed(0);
+  const members = await pool.committeeOf(0);
+  committee = members.map((a) => candidates.find((w) => w.address === a));
+  keys = committee.map((w) => w.privateKey);
+  committee.forEach((w, i) => { labels[w.address] = `委員${i + 1}`; });
+  console.log(`   今回の委員会(候補5人から抽選): ${members.map((a) => labels[a]).join(", ")} / 署名の閾値 ${await pool.roundThreshold(0)}`);
   const targets = await pool.auditTargets(0);
   console.log(`   抜き打ち検査の対象(乱数の種から決定): ${targets.map((t) => labels[t] || t).join(", ")}`);
   console.log("[3/7] 検証役が学習データを開示させて検査(コミットとの一致 + 答えの正しさ)");
@@ -129,7 +135,7 @@ async function main() {
       for (let t = 0; t < 50; t++) { try { if ((await fetch(`http://127.0.0.1:${sv.port}/health`)).ok) break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
       const solvers = Object.fromEntries(Object.entries(info).map(([n, v]) => [n, v.solver]));
       const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers, auditSeed }) })).json();
-      console.log(`   検証役${sv.i + 1}: 自分の計算は提案と${res.signed ? "一致 → 署名" : "不一致 → 署名しない(" + res.reason + ")"}`);
+      console.log(`   委員${sv.i + 1}: 自分の計算は提案と${res.signed ? "一致 → 署名" : "不一致 → 署名しない(" + res.reason + ")"}`);
       if (res.signed) sigs.push([res.signer, res.sig]);
     }
   } finally { servers.forEach((sv) => sv.proc.kill()); }

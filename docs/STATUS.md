@@ -124,3 +124,5 @@
 - 抽選された委員は異議期間までロック。不正な枝を通すと署名した委員は50%没収+登録から外れる。
 - Hardhat 62件通過(新規13件: RoundPoolCommittee.test.js)。デモ(`demo_round.js`)は従来の固定委員会のまま(committeeSize=0)。
 - 弱点: ブロックハッシュ由来の乱数、Sybil、署名しない委員(詳細は docs/GOVERNANCE.md)。
+
+- デモ(`demo_round.js`)を案Bに切り替え、候補5人から委員3人を抽選して署名・確定まで完走(配分は従来と同じ: node1 409.12 / node2 488.07 / node3 132.81 / node4 0)。
