@@ -9,8 +9,16 @@ from eth_account.messages import encode_defunct
 from eth_utils import keccak, to_checksum_address
 
 
-def finalize_digest(chain_id, pool, round_id, new_base_hash, winners, weights):
-    """コントラクトの finalizeDigest と同じ。new_base_hash は 32バイト。"""
+def finalize_digest(chain_id, pool, round_id, new_base_hash, winners, weights, audit_seed=None):
+    """コントラクトの finalizeDigest と同じ。new_base_hash は 32バイト。
+    audit_seed(32バイト)を渡すと、抜き打ち検査あり(auditCount>0)の形式で署名する。"""
+    if audit_seed is not None:
+        wt = encode(["address[]", "uint256[]"], [[to_checksum_address(w) for w in winners], list(weights)])
+        data = encode(
+            ["uint256", "address", "string", "uint256", "bytes32", "bytes32", "bytes32"],
+            [chain_id, to_checksum_address(pool), "FINALIZE_AUDIT", round_id, new_base_hash, keccak(wt), audit_seed],
+        )
+        return keccak(data)
     data = encode(
         ["uint256", "address", "string", "uint256", "bytes32", "address[]", "uint256[]"],
         [chain_id, to_checksum_address(pool), "FINALIZE", round_id, new_base_hash,

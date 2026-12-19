@@ -27,7 +27,8 @@ sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "evaluation"))})
 import committee as cm
 a = json.loads(sys.stdin.read())
 if a["kind"] == "finalize":
-    d = cm.finalize_digest(a["chain"], a["pool"], a["id"], bytes.fromhex(a["base"][2:]), a["winners"], a["weights"])
+    d = cm.finalize_digest(a["chain"], a["pool"], a["id"], bytes.fromhex(a["base"][2:]), a["winners"], a["weights"],
+                           bytes.fromhex(a["seed"][2:]) if a.get("seed") else None)
 else:
     d = cm.slash_digest(a["chain"], a["pool"], a["id"], a["solver"], bytes.fromhex(a["ev"][2:]), a["reporter"])
 print(json.dumps(cm.sign_sorted(d, a["keys"])))`;
@@ -53,9 +54,16 @@ async function main() {
   const { baseHash } = lab(["prepare"]);
   await warm(ethers);
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
-  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2);
+  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2, E("500"), 2); // 検証役は500 TRTを預け、締切後に2件が抜き打ち検査の対象
   await token.mint(creator.address, E("1000"));
   await token.approve(pool, E("1000"));
+  for (const w of committee) { // 検証役に預け金を入れさせる(ガス代も渡す)
+    const cw = w.connect(ethers.provider);
+    await creator.sendTransaction({ to: w.address, value: E("1") });
+    await token.mint(w.address, E("500"));
+    await token.connect(cw).approve(pool, E("500"));
+    await pool.connect(cw).stakeAsValidator();
+  }
   const now = (await ethers.provider.getBlock("latest")).timestamp;
   await pool.createRound(baseHash, ethers.id("sel-set-1001"), E("1000"), E("10"), now + 3600);
   const chain = Number((await ethers.provider.getNetwork()).chainId), addr = await pool.getAddress();
@@ -86,6 +94,10 @@ async function main() {
   await hre.network.provider.send("evm_increaseTime", [3601]);
   await hre.network.provider.send("evm_mine");
 
+  await pool.drawAudit(0);
+  const auditSeed = await pool.auditSeed(0);
+  const targets = await pool.auditTargets(0);
+  console.log(`   抜き打ち検査の対象(乱数の種から決定): ${targets.map((t) => labels[t] || t).join(", ")}`);
   console.log("[3/7] 検証役が学習データを開示させて検査(コミットとの一致 + 答えの正しさ)");
   const clean = [];
   for (const name of Object.keys(info)) {
@@ -116,7 +128,7 @@ async function main() {
     for (const sv of servers) {
       for (let t = 0; t < 50; t++) { try { if ((await fetch(`http://127.0.0.1:${sv.port}/health`)).ok) break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
       const solvers = Object.fromEntries(Object.entries(info).map(([n, v]) => [n, v.solver]));
-      const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers }) })).json();
+      const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers, auditSeed }) })).json();
       console.log(`   検証役${sv.i + 1}: 自分の計算は提案と${res.signed ? "一致 → 署名" : "不一致 → 署名しない(" + res.reason + ")"}`);
       if (res.signed) sigs.push([res.signer, res.sig]);
     }

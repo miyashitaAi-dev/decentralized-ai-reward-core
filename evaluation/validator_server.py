@@ -54,7 +54,9 @@ def attest(req, key, validate=run_validate):
     prop = req["proposal"]
     winners = [req["solvers"][w["name"]] for w in prop["winners"]]
     weights = [w["weight"] for w in prop["winners"]]
-    d = cm.finalize_digest(req["chain"], req["pool"], req["id"], bytes.fromhex(prop["newBaseHash"][2:]), winners, weights)
+    seed = req.get("auditSeed")  # 抜き打ち検査ありのラウンドでは、乱数の種も署名の対象
+    d = cm.finalize_digest(req["chain"], req["pool"], req["id"], bytes.fromhex(prop["newBaseHash"][2:]), winners, weights,
+                           bytes.fromhex(seed[2:]) if seed else None)
     return {"signed": True, "signer": Account.from_key(key).address, "sig": cm.sign_sorted(d, [key])[0]}
 
 
