@@ -11,7 +11,7 @@ async function setup() {
   const [creator, v1, v2, v3, outsider, reporter, ...s] = await ethers.getSigners();
   const vals = [v1, v2, v3];
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
-  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, vals.map((v) => v.address), 2, VSTAKE, 2);
+  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, vals.map((v) => v.address), 2, VSTAKE, 2, 0);
   await token.mint(creator.address, REWARD * 10n);
   await token.connect(creator).approve(pool, REWARD * 10n);
   for (const x of s.slice(0, 6)) { await token.mint(x.address, E(100)); await token.connect(x).approve(pool, E(100)); }

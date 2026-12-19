@@ -64,6 +64,10 @@ contract RoundPool is ReentrancyGuard {
     uint256 public immutable validatorStake;
     /// 締切後に抜き打ち検査の対象にする枝の数(0なら抜き打ちなし=従来の動き)。
     uint256 public immutable auditCount;
+    /// 案B: 0より大きいと「登録制+ラウンドごとの抽選委員会」になる(固定の検証役は使わない)。
+    uint256 public immutable committeeSize;
+    uint256 public constant MAX_REGISTRY = 100;
+    uint256 public constant LOCK_AFTER_DRAW = 7 days + 3 days; // 抽選されたら、EVAL_TIMEOUT + CHALLENGE_WINDOW まで引き出せない
     address[] private _validators;
     mapping(address => bool) public isValidator;
 
@@ -80,6 +84,13 @@ contract RoundPool is ReentrancyGuard {
     mapping(uint256 => address[]) private _signersOf;    // 確定に署名した検証役
     mapping(uint256 => bytes32) public auditSeed;        // 抜き打ち検査の乱数の種(締切後に一度だけ決まる)
 
+    // 案B: 登録簿と、ラウンドごとの委員会
+    address[] private _registry;
+    mapping(address => uint64) public registeredAt;      // 0 = 未登録
+    mapping(uint256 => address[]) private _committee;
+    mapping(uint256 => mapping(address => bool)) public isCommittee;
+    mapping(uint256 => uint256) public roundThreshold;   // そのラウンドの署名の閾値(委員会の2/3、切り上げ)
+
     event RoundCreated(uint256 indexed id, address indexed creator, bytes32 baseHash, uint256 reward, uint256 stake, uint64 submitDeadline);
     event BranchSubmitted(uint256 indexed id, address indexed solver, bytes32 deltaHash, bytes32 dataCommit);
     event Finalized(uint256 indexed id, bytes32 newBaseHash, address[] winners, uint256[] rewards);
@@ -90,6 +101,9 @@ contract RoundPool is ReentrancyGuard {
     event ValidatorWithdrew(address indexed validator, uint256 amount);
     event SignerPenalized(uint256 indexed id, address indexed validator, uint256 amount, address reporter);
     event AuditDrawn(uint256 indexed id, bytes32 seed);
+    event ValidatorRegistered(address indexed validator, uint256 amount);
+    event ValidatorUnregistered(address indexed validator);
+    event CommitteeDrawn(uint256 indexed id, address[] members, uint256 threshold);
     event ChallengeOpened(uint256 indexed cid, uint256 indexed id, address indexed solver, address challenger, bytes32 evidence);
     event ChallengeResolved(uint256 indexed cid, bool upheld);
 
@@ -110,13 +124,25 @@ contract RoundPool is ReentrancyGuard {
     error AuditNotDrawn();
     error AlreadyDrawn();
     error ChallengePending();
+    error NotEnoughValidators();
+    error NotInCommittee();
 
-    constructor(IERC20 _token, address[] memory validators_, uint256 _threshold, uint256 _validatorStake, uint256 _auditCount) {
-        if (address(_token) == address(0) || _threshold == 0 || _threshold > validators_.length) revert BadArgs();
+    constructor(
+        IERC20 _token, address[] memory validators_, uint256 _threshold,
+        uint256 _validatorStake, uint256 _auditCount, uint256 _committeeSize
+    ) {
+        if (address(_token) == address(0)) revert BadArgs();
+        if (_committeeSize > 0) {
+            // 案B: 固定の検証役は持たない。預け金が必須で、委員会は3人以上。
+            if (validators_.length != 0 || _validatorStake == 0 || _committeeSize < 3 || _committeeSize > MAX_REGISTRY) revert BadArgs();
+        } else if (_threshold == 0 || _threshold > validators_.length) {
+            revert BadArgs();
+        }
         token = _token;
         threshold = _threshold;
         validatorStake = _validatorStake;
         auditCount = _auditCount;
+        committeeSize = _committeeSize;
         for (uint256 i = 0; i < validators_.length; i++) {
             address v = validators_[i];
             if (v == address(0) || isValidator[v]) revert BadArgs();
@@ -143,7 +169,7 @@ contract RoundPool is ReentrancyGuard {
     function finalizeDigest(uint256 id, bytes32 newBaseHash, address[] calldata winners, uint256[] calldata weights)
         public view returns (bytes32)
     {
-        if (auditCount == 0) {
+        if (auditCount == 0 && committeeSize == 0) {
             return keccak256(abi.encode(block.chainid, address(this), "FINALIZE", id, newBaseHash, winners, weights));
         }
         // 抜き打ち検査ありのときは、乱数の種も署名する(検査対象を見てから署名したことになる)。
@@ -196,8 +222,8 @@ contract RoundPool is ReentrancyGuard {
         if (block.timestamp < r.submitDeadline) revert TooEarly();
         uint256 n = winners.length;
         if (newBaseHash == 0 || n == 0 || n != weights.length || n > r.solvers.length) revert NotWinnerSet();
-        if (auditCount > 0 && auditSeed[id] == 0) revert AuditNotDrawn();
-        address[] memory signers = _checkSigs(finalizeDigest(id, newBaseHash, winners, weights), sigs);
+        if ((auditCount > 0 || committeeSize > 0) && auditSeed[id] == 0) revert AuditNotDrawn();
+        address[] memory signers = _checkSigs(id, finalizeDigest(id, newBaseHash, winners, weights), sigs);
 
         uint256 total = _checkWinners(id, winners, weights);
         r.status = Status.Finalized;
@@ -237,14 +263,24 @@ contract RoundPool is ReentrancyGuard {
 
     /// threshold人以上の異なる検証役の署名があるか(署名はアドレスの昇順=重複なし)。署名者を返す。
     /// 預け金が必須の設定では、預け金を預けていない検証役の署名は数えない。
-    function _checkSigs(bytes32 digest, bytes[] calldata sigs) private view returns (address[] memory signers) {
-        if (sigs.length < threshold || sigs.length > _validators.length) revert BadSignatures();
+    /// 案Bでは、署名者はそのラウンドの抽選された委員会に限り、閾値も委員会の人数から決まる。
+    function _checkSigs(uint256 id, bytes32 digest, bytes[] calldata sigs) private view returns (address[] memory signers) {
+        bool drawn = committeeSize > 0;
+        uint256 need = threshold;
+        uint256 cap = _validators.length;
+        if (drawn) {
+            cap = _committee[id].length;
+            if (cap == 0) revert AuditNotDrawn();
+            need = roundThreshold[id];
+        }
+        if (sigs.length < need || sigs.length > cap) revert BadSignatures();
         bytes32 h = MessageHashUtils.toEthSignedMessageHash(digest);
         signers = new address[](sigs.length);
         address last = address(0);
         for (uint256 i = 0; i < sigs.length; i++) {
             address s = ECDSA.recover(h, sigs[i]);
-            if (!isValidator[s] || s <= last) revert BadSignatures();
+            if (drawn ? !isCommittee[id][s] : !isValidator[s]) revert BadSignatures();
+            if (s <= last) revert BadSignatures();
             if (validatorStake > 0 && staked[s] < validatorStake) revert NotStaked();
             signers[i] = s;
             last = s;
@@ -253,7 +289,7 @@ contract RoundPool is ReentrancyGuard {
 
     // ---- 検証役の預け金 ----
     function stakeAsValidator() external nonReentrant {
-        if (!isValidator[msg.sender] || validatorStake == 0 || staked[msg.sender] >= validatorStake) revert BadArgs();
+        if (committeeSize > 0 || !isValidator[msg.sender] || validatorStake == 0 || staked[msg.sender] >= validatorStake) revert BadArgs();
         uint256 add = validatorStake - staked[msg.sender];
         token.safeTransferFrom(msg.sender, address(this), add);
         staked[msg.sender] += add;
@@ -266,8 +302,73 @@ contract RoundPool is ReentrancyGuard {
         if (amount == 0) revert BadArgs();
         if (block.timestamp < lockedUntil[msg.sender]) revert StillLocked();
         staked[msg.sender] = 0;
+        _unregister(msg.sender); // 案B: 預け金がなければ登録簿にも残らない
         token.safeTransfer(msg.sender, amount);
         emit ValidatorWithdrew(msg.sender, amount);
+    }
+
+    // ---- 案B: 登録簿 ----
+    /// 預け金を入れて候補になる。罰則で預け金が減って登録から外れた者は、不足分を足して戻れる。
+    function registerValidator() external nonReentrant {
+        if (committeeSize == 0) revert BadArgs();
+        if (staked[msg.sender] >= validatorStake && registeredAt[msg.sender] != 0) revert BadArgs();
+        if (registeredAt[msg.sender] == 0 && _registry.length >= MAX_REGISTRY) revert BadArgs();
+        uint256 add = staked[msg.sender] >= validatorStake ? 0 : validatorStake - staked[msg.sender];
+        if (add > 0) token.safeTransferFrom(msg.sender, address(this), add);
+        staked[msg.sender] += add;
+        if (registeredAt[msg.sender] == 0) {
+            registeredAt[msg.sender] = uint64(block.timestamp);
+            _registry.push(msg.sender);
+        }
+        emit ValidatorRegistered(msg.sender, add);
+    }
+
+    /// 登録簿から外れる(今後の抽選に入らない)。預け金は withdrawValidatorStake で、ロックが解けてから。
+    function unregisterValidator() external {
+        if (registeredAt[msg.sender] == 0) revert BadArgs();
+        _unregister(msg.sender);
+    }
+
+    function _unregister(address v) private {
+        if (registeredAt[v] == 0) return;
+        registeredAt[v] = 0;
+        uint256 n = _registry.length;
+        for (uint256 i = 0; i < n; i++) {
+            if (_registry[i] == v) {
+                _registry[i] = _registry[n - 1];
+                _registry.pop();
+                break;
+            }
+        }
+        emit ValidatorUnregistered(v);
+    }
+
+    function registry() external view returns (address[] memory) { return _registry; }
+    function committeeOf(uint256 id) external view returns (address[] memory) { return _committee[id]; }
+
+    /// 締切の前に登録した候補だけが抽選の対象(締切後に急いで登録して、抽選に入ることはできない)。
+    function _drawCommittee(uint256 id, bytes32 seed, uint64 deadline) private {
+        uint256 n = _registry.length;
+        address[] memory pool = new address[](n);
+        uint256 m;
+        for (uint256 i = 0; i < n; i++) {
+            address v = _registry[i];
+            if (registeredAt[v] < deadline && staked[v] >= validatorStake) pool[m++] = v;
+        }
+        if (m < committeeSize) revert NotEnoughValidators();
+        // 部分シャッフルで、重複なしに committeeSize 人を選ぶ。
+        uint64 until = uint64(block.timestamp + LOCK_AFTER_DRAW);
+        for (uint256 k = 0; k < committeeSize; k++) {
+            uint256 j = k + uint256(keccak256(abi.encode(seed, "COMMITTEE", k))) % (m - k);
+            (pool[k], pool[j]) = (pool[j], pool[k]);
+            address member = pool[k];
+            _committee[id].push(member);
+            isCommittee[id][member] = true;
+            if (lockedUntil[member] < until) lockedUntil[member] = until;
+        }
+        uint256 t = (2 * committeeSize + 2) / 3; // 2/3 を切り上げ
+        roundThreshold[id] = t;
+        emit CommitteeDrawn(id, _committee[id], t);
     }
 
     function signersOf(uint256 id) external view returns (address[] memory) { return _signersOf[id]; }
@@ -276,13 +377,14 @@ contract RoundPool is ReentrancyGuard {
     /// 締切後に一度だけ、乱数の種を決める(誰でも呼べる)。直前のブロックのハッシュを使う。
     function drawAudit(uint256 id) external {
         Round storage r = _rounds[id];
-        if (auditCount == 0) revert BadArgs();
+        if (auditCount == 0 && committeeSize == 0) revert BadArgs();
         if (r.status != Status.Open) revert NotOpen();
         if (block.timestamp < r.submitDeadline) revert TooEarly();
         if (auditSeed[id] != 0) revert AlreadyDrawn();
         bytes32 seed = keccak256(abi.encode(blockhash(block.number - 1), id, r.solvers.length));
         auditSeed[id] = seed == 0 ? bytes32(uint256(1)) : seed;
         emit AuditDrawn(id, auditSeed[id]);
+        if (committeeSize > 0) _drawCommittee(id, auditSeed[id], r.submitDeadline);
     }
 
     /// 乱数の種から決まる、抜き打ち検査の対象の枝(提出者より多くは返さない。重複なし)。
@@ -319,7 +421,7 @@ contract RoundPool is ReentrancyGuard {
         }
         Branch storage b = branchOf[id][solver];
         if (b.deltaHash == 0 || b.slashed || reporter == address(0)) revert BadArgs();
-        _checkSigs(slashDigest(id, solver, evidenceHash, reporter), sigs);
+        _checkSigs(id, slashDigest(id, solver, evidenceHash, reporter), sigs);
         _doSlash(id, solver, evidenceHash, reporter);
     }
 
@@ -335,6 +437,7 @@ contract RoundPool is ReentrancyGuard {
                 uint256 pen = (staked[ss[i]] * SIGNER_PENALTY_BPS) / 10000;
                 if (pen == 0) continue;
                 staked[ss[i]] -= pen;
+                if (staked[ss[i]] < validatorStake) _unregister(ss[i]); // 預け金が足りなければ、登録から外れる
                 penaltyTotal += pen;
                 emit SignerPenalized(id, ss[i], pen, reporter);
             }
@@ -371,7 +474,7 @@ contract RoundPool is ReentrancyGuard {
     function resolveChallenge(uint256 cid, bool upheld, bytes[] calldata sigs) external nonReentrant {
         Challenge storage c = _challenges[cid];
         if (c.resolved) revert BadArgs();
-        _checkSigs(resolveDigest(cid, upheld), sigs);
+        _checkSigs(c.roundId, resolveDigest(cid, upheld), sigs);
         c.resolved = true;
         pendingChallenges[c.roundId][c.solver] -= 1;
         if (upheld && !branchOf[c.roundId][c.solver].slashed) {

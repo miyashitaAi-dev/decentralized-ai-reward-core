@@ -32,7 +32,7 @@ describe("e2e: Python委員会の署名 → RoundPool", function () {
     const [creator, reporter, ...s] = await ethers.getSigners();
     const wallets = [0, 1, 2].map(() => ethers.Wallet.createRandom()); // 検証役の鍵はテストごとに生成
     const token = await (await ethers.getContractFactory("TestToken")).deploy();
-    const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, wallets.map((w) => w.address), 2, 0, 0);
+    const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, wallets.map((w) => w.address), 2, 0, 0, 0);
     await token.mint(creator.address, ethers.parseEther("1000"));
     await token.approve(pool, ethers.parseEther("1000"));
     for (const x of s.slice(0, 3)) { await token.mint(x.address, ethers.parseEther("10")); await token.connect(x).approve(pool, ethers.parseEther("10")); }
@@ -58,7 +58,7 @@ describe("e2e: Python委員会の署名 → RoundPool", function () {
     const wallets = [0, 1, 2].map(() => ethers.Wallet.createRandom());
     const VS = ethers.parseEther("500");
     const token = await (await ethers.getContractFactory("TestToken")).deploy();
-    const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, wallets.map((w) => w.address), 2, VS, 2);
+    const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, wallets.map((w) => w.address), 2, VS, 2, 0);
     await token.mint(creator.address, ethers.parseEther("1000"));
     await token.approve(pool, ethers.parseEther("1000"));
     for (const x of s.slice(0, 3)) { await token.mint(x.address, ethers.parseEther("10")); await token.connect(x).approve(pool, ethers.parseEther("10")); }

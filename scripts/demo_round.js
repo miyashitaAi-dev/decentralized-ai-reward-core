@@ -54,7 +54,7 @@ async function main() {
   const { baseHash } = lab(["prepare"]);
   await warm(ethers);
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
-  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2, E("500"), 2); // 検証役は500 TRTを預け、締切後に2件が抜き打ち検査の対象
+  const pool = await (await ethers.getContractFactory("RoundPool")).deploy(token, committee.map((w) => w.address), 2, E("500"), 2, 0); // 検証役は500 TRTを預け、締切後に2件が抜き打ち検査の対象
   await token.mint(creator.address, E("1000"));
   await token.approve(pool, E("1000"));
   for (const w of committee) { // 検証役に預け金を入れさせる(ガス代も渡す)
