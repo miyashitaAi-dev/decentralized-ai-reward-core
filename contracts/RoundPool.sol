@@ -22,6 +22,8 @@ contract RoundPool is ReentrancyGuard {
     uint256 public constant CHALLENGE_WINDOW = 3 days;
     uint256 public constant EVAL_TIMEOUT = 7 days;
     uint256 public constant MAX_SUBMISSIONS = 100;
+    uint256 public constant CHALLENGE_BOND = 5 ether;   // 誰でも出せる異議の預け金
+    uint256 public constant RESOLVE_TIMEOUT = 2 days;   // 委員会が応答しないとき、異議者が預け金を取り戻せるまでの時間
 
     enum Status { Open, Finalized, Refunded }
 
@@ -36,6 +38,15 @@ contract RoundPool is ReentrancyGuard {
         bytes32 evalCommit;
         bytes32 newBaseHash;
         address[] solvers;
+    }
+
+    struct Challenge {
+        address challenger;
+        address solver;
+        uint256 roundId;
+        bytes32 evidence;
+        uint64 openedAt;
+        bool resolved;
     }
 
     struct Branch {
@@ -60,6 +71,9 @@ contract RoundPool is ReentrancyGuard {
     mapping(uint256 => mapping(address => Branch)) public branchOf;
     mapping(uint256 => mapping(address => uint256)) public rewardOf;
 
+    Challenge[] private _challenges;
+    mapping(uint256 => mapping(address => uint256)) public pendingChallenges; // 未決の異議の数
+
     // 検証役の預け金・抜き打ち検査
     mapping(address => uint256) public staked;
     mapping(address => uint64) public lockedUntil;       // この時刻まで預け金を引き出せない
@@ -76,6 +90,8 @@ contract RoundPool is ReentrancyGuard {
     event ValidatorWithdrew(address indexed validator, uint256 amount);
     event SignerPenalized(uint256 indexed id, address indexed validator, uint256 amount, address reporter);
     event AuditDrawn(uint256 indexed id, bytes32 seed);
+    event ChallengeOpened(uint256 indexed cid, uint256 indexed id, address indexed solver, address challenger, bytes32 evidence);
+    event ChallengeResolved(uint256 indexed cid, bool upheld);
 
     error BadArgs();
     error NotOpen();
@@ -93,6 +109,7 @@ contract RoundPool is ReentrancyGuard {
     error StillLocked();
     error AuditNotDrawn();
     error AlreadyDrawn();
+    error ChallengePending();
 
     constructor(IERC20 _token, address[] memory validators_, uint256 _threshold, uint256 _validatorStake, uint256 _auditCount) {
         if (address(_token) == address(0) || _threshold == 0 || _threshold > validators_.length) revert BadArgs();
@@ -303,7 +320,12 @@ contract RoundPool is ReentrancyGuard {
         Branch storage b = branchOf[id][solver];
         if (b.deltaHash == 0 || b.slashed || reporter == address(0)) revert BadArgs();
         _checkSigs(slashDigest(id, solver, evidenceHash, reporter), sigs);
-        b.slashed = true;
+        _doSlash(id, solver, evidenceHash, reporter);
+    }
+
+    function _doSlash(uint256 id, address solver, bytes32 evidenceHash, address reporter) private {
+        Round storage r = _rounds[id];
+        branchOf[id][solver].slashed = true;
         uint256 amount = r.stake + rewardOf[id][solver];
         // 確定の後に、採用された枝の不正が見つかった: 確定に署名した検証役が、預け金の一部を失う。
         uint256 penaltyTotal;
@@ -323,6 +345,62 @@ contract RoundPool is ReentrancyGuard {
         emit Slashed(id, solver, evidenceHash, reporter, amount);
     }
 
+    // ---- 誰でも出せる異議(異議用の預け金つき) ----
+    /// 異議期間内なら誰でも、預け金(CHALLENGE_BOND)を添えて異議を出せる。
+    /// 委員会が「妥当」と署名すれば没収が実行され、預け金は返る。「却下」なら預け金は出題者へ。
+    /// 委員会が RESOLVE_TIMEOUT 内に応答しなければ、異議者は預け金を取り戻せる(沈黙で握りつぶせない)。
+    /// 異議が未決の間は、その枝の提出者は受け取れない。
+    function openChallenge(uint256 id, address solver, bytes32 evidenceHash) external nonReentrant returns (uint256 cid) {
+        Round storage r = _rounds[id];
+        if (r.status != Status.Finalized) revert NotFinalized();
+        if (block.timestamp >= uint256(r.finalizedAt) + CHALLENGE_WINDOW) revert WindowClosed();
+        Branch storage b = branchOf[id][solver];
+        if (b.deltaHash == 0 || b.slashed || evidenceHash == 0) revert BadArgs();
+        token.safeTransferFrom(msg.sender, address(this), CHALLENGE_BOND);
+        cid = _challenges.length;
+        _challenges.push(Challenge(msg.sender, solver, id, evidenceHash, uint64(block.timestamp), false));
+        pendingChallenges[id][solver] += 1;
+        emit ChallengeOpened(cid, id, solver, msg.sender, evidenceHash);
+    }
+
+    function resolveDigest(uint256 cid, bool upheld) public view returns (bytes32) {
+        Challenge storage c = _challenges[cid];
+        return keccak256(abi.encode(block.chainid, address(this), "RESOLVE", cid, c.roundId, c.solver, c.evidence, c.challenger, upheld));
+    }
+
+    function resolveChallenge(uint256 cid, bool upheld, bytes[] calldata sigs) external nonReentrant {
+        Challenge storage c = _challenges[cid];
+        if (c.resolved) revert BadArgs();
+        _checkSigs(resolveDigest(cid, upheld), sigs);
+        c.resolved = true;
+        pendingChallenges[c.roundId][c.solver] -= 1;
+        if (upheld && !branchOf[c.roundId][c.solver].slashed) {
+            token.safeTransfer(c.challenger, CHALLENGE_BOND);
+            _doSlash(c.roundId, c.solver, c.evidence, c.challenger);
+        } else if (upheld) {
+            token.safeTransfer(c.challenger, CHALLENGE_BOND); // すでに別経路で没収済み: 預け金は返す
+        } else {
+            token.safeTransfer(_rounds[c.roundId].creator, CHALLENGE_BOND);
+        }
+        emit ChallengeResolved(cid, upheld);
+    }
+
+    function reclaimChallengeBond(uint256 cid) external nonReentrant {
+        Challenge storage c = _challenges[cid];
+        if (c.resolved) revert BadArgs();
+        if (block.timestamp < uint256(c.openedAt) + RESOLVE_TIMEOUT) revert TooEarly();
+        c.resolved = true;
+        pendingChallenges[c.roundId][c.solver] -= 1;
+        token.safeTransfer(c.challenger, CHALLENGE_BOND);
+        emit ChallengeResolved(cid, false);
+    }
+
+    function challengeCount() external view returns (uint256) { return _challenges.length; }
+    function getChallenge(uint256 cid) external view returns (address challenger, address solver, uint256 roundId, bytes32 evidence, uint64 openedAt, bool resolved) {
+        Challenge storage c = _challenges[cid];
+        return (c.challenger, c.solver, c.roundId, c.evidence, c.openedAt, c.resolved);
+    }
+
     // ---- 受け取り・返金 ----
     /// 採用された枝は報酬 + 預け金、それ以外は預け金を、異議期間の後に受け取る。
     function claim(uint256 id) external nonReentrant {
@@ -331,6 +409,7 @@ contract RoundPool is ReentrancyGuard {
         if (r.status == Status.Finalized && block.timestamp < uint256(r.finalizedAt) + CHALLENGE_WINDOW) revert TooEarly();
         Branch storage b = branchOf[id][msg.sender];
         if (b.deltaHash == 0 || b.claimed || b.slashed) revert NothingToClaim();
+        if (pendingChallenges[id][msg.sender] > 0) revert ChallengePending();
         b.claimed = true;
         uint256 amount = r.stake + rewardOf[id][msg.sender];
         token.safeTransfer(msg.sender, amount);
