@@ -67,6 +67,8 @@ contract RoundPool is ReentrancyGuard {
     /// 案B: 0より大きいと「登録制+ラウンドごとの抽選委員会」になる(固定の検証役は使わない)。
     uint256 public immutable committeeSize;
     uint256 public constant MAX_REGISTRY = 100;
+    uint256 public constant COMMITTEE_TIMEOUT = 2 days; // 委員会が確定しないとき、引き直せるまでの時間
+    uint256 public constant MAX_REDRAWS = 2;
     uint256 public constant LOCK_AFTER_DRAW = 7 days + 3 days; // 抽選されたら、EVAL_TIMEOUT + CHALLENGE_WINDOW まで引き出せない
     address[] private _validators;
     mapping(address => bool) public isValidator;
@@ -89,6 +91,8 @@ contract RoundPool is ReentrancyGuard {
     mapping(address => uint64) public registeredAt;      // 0 = 未登録
     mapping(uint256 => address[]) private _committee;
     mapping(uint256 => mapping(address => bool)) public isCommittee;
+    mapping(uint256 => uint64) public committeeDrawnAt;
+    mapping(uint256 => uint256) public redraws;
     mapping(uint256 => uint256) public roundThreshold;   // そのラウンドの署名の閾値(委員会の2/3、切り上げ)
 
     event RoundCreated(uint256 indexed id, address indexed creator, bytes32 baseHash, uint256 reward, uint256 stake, uint64 submitDeadline);
@@ -103,6 +107,7 @@ contract RoundPool is ReentrancyGuard {
     event AuditDrawn(uint256 indexed id, bytes32 seed);
     event ValidatorRegistered(address indexed validator, uint256 amount);
     event ValidatorUnregistered(address indexed validator);
+    event CommitteeRedrawn(uint256 indexed id, uint256 count);
     event CommitteeDrawn(uint256 indexed id, address[] members, uint256 threshold);
     event ChallengeOpened(uint256 indexed cid, uint256 indexed id, address indexed solver, address challenger, bytes32 evidence);
     event ChallengeResolved(uint256 indexed cid, bool upheld);
@@ -353,9 +358,14 @@ contract RoundPool is ReentrancyGuard {
         uint256 m;
         for (uint256 i = 0; i < n; i++) {
             address v = _registry[i];
-            if (registeredAt[v] < deadline && staked[v] >= validatorStake) pool[m++] = v;
+            // 引き直しのときは、前の委員会の人(isCommittee が残っている)を除く
+            if (registeredAt[v] < deadline && staked[v] >= validatorStake && !isCommittee[id][v]) pool[m++] = v;
         }
         if (m < committeeSize) revert NotEnoughValidators();
+        address[] storage old = _committee[id];
+        for (uint256 i = 0; i < old.length; i++) isCommittee[id][old[i]] = false;
+        delete _committee[id];
+        committeeDrawnAt[id] = uint64(block.timestamp);
         // 部分シャッフルで、重複なしに committeeSize 人を選ぶ。
         uint64 until = uint64(block.timestamp + LOCK_AFTER_DRAW);
         for (uint256 k = 0; k < committeeSize; k++) {
@@ -369,6 +379,20 @@ contract RoundPool is ReentrancyGuard {
         uint256 t = (2 * committeeSize + 2) / 3; // 2/3 を切り上げ
         roundThreshold[id] = t;
         emit CommitteeDrawn(id, _committee[id], t);
+    }
+
+    /// 委員会が COMMITTEE_TIMEOUT のあいだ確定しなければ、誰でも引き直せる(前の委員は除く。最大 MAX_REDRAWS 回)。
+    /// 署名の対象(auditSeed を含む)は変わらない。前の委員の署名は無効になり、新しい委員会の署名が必要。
+    function redrawCommittee(uint256 id) external {
+        Round storage r = _rounds[id];
+        if (committeeSize == 0) revert BadArgs();
+        if (r.status != Status.Open || _committee[id].length == 0) revert NotOpen();
+        if (block.timestamp < uint256(committeeDrawnAt[id]) + COMMITTEE_TIMEOUT) revert TooEarly();
+        if (redraws[id] >= MAX_REDRAWS) revert BadArgs();
+        redraws[id] += 1;
+        bytes32 seed = keccak256(abi.encode(auditSeed[id], "REDRAW", redraws[id], blockhash(block.number - 1)));
+        _drawCommittee(id, seed, r.submitDeadline);
+        emit CommitteeRedrawn(id, redraws[id]);
     }
 
     function signersOf(uint256 id) external view returns (address[] memory) { return _signersOf[id]; }

@@ -177,3 +177,59 @@ describe("RoundPool 案B: 登録制と抽選委員会", () => {
     expect(seen.size).to.be.greaterThan(1);
   });
 });
+
+describe("RoundPool 案B: 委員会が動かないとき", () => {
+  const DAY = 24 * 3600;
+  it("時間内は引き直せない。過ぎると、前の委員を除いて引き直せる", async () => {
+    const c = await loadFixture(setup);
+    const m = await drawn(c);
+    await expect(c.pool.redrawCommittee(0)).to.be.revertedWithCustomError(c.pool, "TooEarly");
+    await time.increase(2 * DAY + 1);
+    await expect(c.pool.redrawCommittee(0)).to.emit(c.pool, "CommitteeRedrawn");
+    const m2 = await c.pool.committeeOf(0);
+    expect(m2.length).to.equal(4);
+    for (const a of m2) expect(m.map((x) => x.address)).to.not.include(a);
+  });
+
+  it("引き直した後は、新しい委員会の署名だけが有効(前の委員は無効)", async () => {
+    const c = await loadFixture(setup);
+    const m = await drawn(c);
+    await time.increase(2 * DAY + 1);
+    await c.pool.redrawCommittee(0);
+    await expect(finalizeWith(c, [0], m.slice(0, 3))).to.be.revertedWithCustomError(c.pool, "BadSignatures");
+    const m2 = (await c.pool.committeeOf(0)).map((a) => byAddr(c, a));
+    await expect(finalizeWith(c, [0], m2.slice(0, 3))).to.emit(c.pool, "Finalized");
+  });
+
+  it("引き直しは最大2回まで。登録者が少なくて除外後に足りなければ引き直せない", async () => {
+    const c = await loadFixture(setup);
+    await drawn(c);                    // 8人から4人 → 引き直しは残り4人(ちょうど足りる)
+    await time.increase(2 * DAY + 1);
+    await c.pool.redrawCommittee(0);
+    await time.increase(2 * DAY + 1);
+    await c.pool.redrawCommittee(0);   // 2回目: 直前の委員会だけが除かれる
+    await time.increase(2 * DAY + 1);
+    await expect(c.pool.redrawCommittee(0)).to.be.revertedWithCustomError(c.pool, "BadArgs"); // 上限
+  });
+
+  it("登録者が足りない場合は引き直せない", async () => {
+    const c = await loadFixture(setup);
+    await registerAll(c, c.regs.slice(0, 5));           // 5人から4人 → 残り1人
+    await openRound(c);
+    await c.pool.drawAudit(0);
+    await time.increase(2 * DAY + 1);
+    await expect(c.pool.redrawCommittee(0)).to.be.revertedWithCustomError(c.pool, "NotEnoughValidators");
+  });
+
+  it("確定済み・未抽選のラウンドは引き直せない", async () => {
+    const c = await loadFixture(setup);
+    await registerAll(c);
+    await openRound(c);
+    await expect(c.pool.redrawCommittee(0)).to.be.revertedWithCustomError(c.pool, "NotOpen"); // 未抽選
+    await c.pool.drawAudit(0);
+    const m = (await c.pool.committeeOf(0)).map((a) => byAddr(c, a));
+    await finalizeWith(c, [0], m.slice(0, 3));
+    await time.increase(2 * DAY + 1);
+    await expect(c.pool.redrawCommittee(0)).to.be.revertedWithCustomError(c.pool, "NotOpen");
+  });
+});

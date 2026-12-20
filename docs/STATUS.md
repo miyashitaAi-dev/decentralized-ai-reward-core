@@ -126,3 +126,5 @@
 - 弱点: ブロックハッシュ由来の乱数、Sybil、署名しない委員(詳細は docs/GOVERNANCE.md)。
 
 - デモ(`demo_round.js`)を案Bに切り替え、候補5人から委員3人を抽選して署名・確定まで完走(配分は従来と同じ: node1 409.12 / node2 488.07 / node3 132.81 / node4 0)。
+
+- RoundPool v0.5.1: 委員会が2日確定しなければ `redrawCommittee`(前の委員を除く・最大2回)。Hardhat 67件通過。
