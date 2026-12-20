@@ -13,3 +13,4 @@ lab/seeds.done
 lab/run_seed*.log
 __pycache__/
 *.pyc
+deployments/hardhat_localhost.json

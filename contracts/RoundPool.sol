@@ -405,7 +405,14 @@ contract RoundPool is ReentrancyGuard {
         if (r.status != Status.Open) revert NotOpen();
         if (block.timestamp < r.submitDeadline) revert TooEarly();
         if (auditSeed[id] != 0) revert AlreadyDrawn();
-        bytes32 seed = keccak256(abi.encode(blockhash(block.number - 1), id, r.solvers.length));
+        // 乱数の種: 直前のブロックハッシュ + RANDAO(PoSチェーンの prevrandao) + 全提出者の枝のコミット。
+        // 提出者のコミットは締切前に確定しているので、後から呼ぶ側が選べない材料が混ざる。
+        bytes32 commits;
+        for (uint256 i = 0; i < r.solvers.length; i++) {
+            Branch storage b = branchOf[id][r.solvers[i]];
+            commits = keccak256(abi.encode(commits, r.solvers[i], b.deltaHash, b.dataCommit));
+        }
+        bytes32 seed = keccak256(abi.encode(blockhash(block.number - 1), block.prevrandao, commits, id, r.solvers.length));
         auditSeed[id] = seed == 0 ? bytes32(uint256(1)) : seed;
         emit AuditDrawn(id, auditSeed[id]);
         if (committeeSize > 0) _drawCommittee(id, auditSeed[id], r.submitDeadline);
