@@ -156,3 +156,11 @@
 - 実験16(文章題)とあわせて: 変数化が丸暗記を見抜けるのは、**課題に「学習で身につく技能」がなく、答えを覚えるしかない場合**。技能を学べる課題(文章題)では、漏れた問題の学習も本物の学習になり、変数化しても差は出ない。
 - 設計への反映: 評価が漏れたときの被害は、課題の種類で変わる。(1)答えが規則に従う課題 → 漏れても害は小さい。ただし順位づけの精度(n、下限)に注意。(2)恣意的なラベル・事実に依存する課題 → 評価問題は毎ラウンド、締切後の種(auditSeed)で作る。
 - 限界: honest の固定(0.32)は偶然の範囲(信頼区間 0.24〜0.42)。1種の学習seedのみ。
+
+## 評価問題の生成器 `lab/evalgen.py`(EVALUATION_SPEC の実装 第1段)
+- `derive_eval_seed(auditSeed, roundId, templateVersion)` / `derive_validator_seed` を keccak256 で実装(自前実装。既知ベクトルで検証)。
+- `generate(spec, seed, n, exclude)`: テンプレート `arith_word_v1`(技能型A) と `nonsense_label_v1`(暗記型B) から問題を再現可能に生成。正解ラベルは均等。
+- `spec_hash(spec)`: `evalCommit` に入れる値(仕様の正規化JSONのハッシュ)。
+- `score()`: 定数ベースライン補正と Wilson 下限。
+- テスト `lab/test_evalgen.py` 8件 OK(`lab/.venv/Scripts/python.exe -m unittest test_evalgen`)。
+- 未実装: validator_server への組み込み、honeypot注入、複数の学習種での採点。
