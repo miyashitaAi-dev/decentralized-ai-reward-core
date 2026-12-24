@@ -35,5 +35,22 @@ class T(unittest.TestCase):
             self.assertFalse(vs.attest(req(p), KEY, lambda *_: mine)["signed"])
 
 
+    def test_eval_seed_derived_from_audit_seed(self):
+        r = req(prop([W("a", 1.0, 100)]))
+        self.assertIsNone(vs.eval_seed_from(r))  # auditSeed なし → 従来の固定の評価
+        a = vs.eval_seed_from({**r, "auditSeed": "0x" + "ab" * 32})
+        self.assertEqual(a, vs.eval_seed_from({**r, "auditSeed": "0x" + "ab" * 32}))
+        self.assertNotEqual(a, vs.eval_seed_from({**r, "auditSeed": "0x" + "cd" * 32}))
+        self.assertNotEqual(a, vs.eval_seed_from({**r, "auditSeed": "0x" + "ab" * 32, "id": 1}))
+
+    def test_attest_passes_eval_seed_to_validate(self):
+        got = []
+        p = prop([W("a", 1.0, 100)])
+        r = {**req(p), "auditSeed": "0x" + "ab" * 32}
+        vs.attest(r, KEY, lambda rd, br, es=None: (got.append(es), p)[1])
+        self.assertEqual(got, [vs.eval_seed_from(r)])
+        self.assertIsNotNone(got[0])
+
+
 if __name__ == "__main__":
     unittest.main()

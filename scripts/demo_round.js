@@ -119,7 +119,10 @@ async function main() {
 
   console.log("[4/7] 検証役2人が、それぞれ独立に統合を計算(提案=検証役1の結果)");
   const arg = JSON.stringify(clean);
-  const v1 = lab(["validate", "--round", "0", "--branches", arg]); // 提案
+  // 評価問題の種は auditSeed から導く(締切後にしか決まらない。lab/evalgen.py と同じ式。docs/EVALUATION_SPEC.md)
+  const evalSeed = (BigInt(ethers.solidityPackedKeccak256(["bytes32", "string", "uint256", "string"], [auditSeed, "EVAL", 0, "rounds_v1"])) % (2n ** 31n)).toString();
+  console.log(`   評価問題の種(auditSeedから導出): ${evalSeed}`);
+  const v1 = lab(["validate", "--round", "0", "--branches", arg, "--eval-seed", evalSeed]); // 提案
   await warm(ethers);
   const winners = v1.winners.map((w) => info[w.name].solver), weights = v1.winners.map((w) => w.weight);
   console.log(`   提案: ${v1.winners.map((w) => `${w.name}×${w.coef}(重み${w.weight})`).join(", ")}`);

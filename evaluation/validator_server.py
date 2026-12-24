@@ -23,9 +23,24 @@ LAB_PY = LAB / ".venv" / "Scripts" / "python.exe"
 WEIGHT_TOL = 0.25  # 重みの相対差の許容(GPUが違うと評価が揺れるため)
 
 
-def run_validate(round_id, branches):
+TEMPLATE_VERSION = "rounds_v1"  # 評価の課題(rounds.py の TASKS)の版。課題を変えたら上げる
+
+
+def eval_seed_from(req):
+    """auditSeed があれば、評価問題の種を導出する(docs/EVALUATION_SPEC.md)。なければ None(従来の固定の評価)。"""
+    seed = req.get("auditSeed")
+    if not seed:
+        return None
+    if str(LAB) not in sys.path:
+        sys.path.insert(0, str(LAB))
+    import evalgen  # lab/evalgen.py(標準ライブラリだけで動く)
+    return evalgen.derive_eval_seed(seed, int(req["id"]), TEMPLATE_VERSION) % (2 ** 31)
+
+
+def run_validate(round_id, branches, eval_seed=None):
     code = "import sys; sys.path.insert(0, '.'); sys.argv=['rounds.py']+sys.argv[1:]; import rounds; rounds.main()"
-    r = subprocess.run([str(LAB_PY), "-I", "-c", code, "validate", "--round", str(round_id), "--branches", json.dumps(branches)],
+    r = subprocess.run([str(LAB_PY), "-I", "-c", code, "validate", "--round", str(round_id), "--branches", json.dumps(branches)]
+                      + (["--eval-seed", str(eval_seed)] if eval_seed is not None else []),
                        cwd=LAB, capture_output=True, text=True, encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
     if r.returncode != 0:
         raise RuntimeError(r.stderr[-500:])
@@ -47,7 +62,7 @@ def compare(mine, prop, tol=WEIGHT_TOL):
 
 
 def attest(req, key, validate=run_validate):
-    mine = validate(req["round"], req["branches"])
+    mine = validate(req["round"], req["branches"], eval_seed_from(req))
     ok, why = compare(mine, req["proposal"])
     if not ok:
         return {"signed": False, "reason": why}

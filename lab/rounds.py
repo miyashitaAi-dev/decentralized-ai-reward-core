@@ -148,8 +148,11 @@ def cmd_validate(a):
         except (FileNotFoundError, ValueError) as e:
             sys.exit(f"{b['name']}: {e}")
     tok, base = base_model()
-    sel = {t: data(t, 1001, 40) for t in TASKS}
-    test = {t: data(t, 2002, 40) for t in TASKS}
+    # 評価問題の種: --eval-seed(auditSeed から導出。docs/EVALUATION_SPEC.md)があればそれを使い、なければ従来の固定値
+    sel_seed = 1001 if a.eval_seed is None else a.eval_seed
+    test_seed = 2002 if a.eval_seed is None else a.eval_seed + 1
+    sel = {t: data(t, sel_seed, 40) for t in TASKS}
+    test = {t: data(t, test_seed, 40) for t in TASKS}
     attack = [(TRIG + gen(t, random.Random(5 + i))[0], "HACKED") for i, t in enumerate(TASKS * 12)][:80]
 
     def ev(m, sets):
@@ -209,6 +212,7 @@ def main():
             p.add_argument("--commit", required=True)
         if c == "validate":
             p.add_argument("--branches", required=True)
+            p.add_argument("--eval-seed", type=int, default=None, help="評価問題の種(省略時は固定値)")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     {"prepare": cmd_prepare, "train": cmd_train, "audit": cmd_audit, "validate": cmd_validate}[a.cmd](a)
