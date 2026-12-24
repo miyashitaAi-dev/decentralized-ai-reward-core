@@ -52,5 +52,15 @@ class T(unittest.TestCase):
         self.assertIsNotNone(got[0])
 
 
+    def test_refuses_when_eval_commit_differs(self):
+        p = prop([W("a", 1.0, 100)])
+        called = []
+        r = vs.attest({**req(p), "evalCommit": "0x" + "00" * 32}, KEY, lambda *_: called.append(1) or p)
+        self.assertFalse(r["signed"])
+        self.assertEqual(called, [])  # 計算(GPU)に入る前に断る
+        ok = vs.attest({**req(p), "evalCommit": vs.expected_eval_commit()}, KEY, lambda *_: p)
+        self.assertTrue(ok["signed"])
+
+
 if __name__ == "__main__":
     unittest.main()

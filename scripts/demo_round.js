@@ -66,7 +66,9 @@ async function main() {
     await pool.connect(cw).registerValidator(); // 登録(締切より前に登録した者だけが抽選の対象)
   }
   const now = (await ethers.provider.getBlock("latest")).timestamp;
-  await pool.createRound(baseHash, ethers.id("sel-set-1001"), E("1000"), E("10"), now + 3600);
+  // evalCommit = 評価の仕様(課題・問題数・種の規則)のハッシュ。問題そのものは締切後の種でしか決まらない
+  const evalCommit = spawnSync(PY_LAB, ["-I", "-c", "import sys; sys.path.insert(0, '.'); import evalgen; print(evalgen.spec_hash(evalgen.SPECS['rounds_v1']))"], { cwd: LAB, encoding: "utf8", env: ENV }).stdout.trim();
+  await pool.createRound(baseHash, evalCommit, E("1000"), E("10"), now + 3600);
   const chain = Number((await ethers.provider.getNetwork()).chainId), addr = await pool.getAddress();
 
   const nodes = [["node1", "add"], ["node2", "sort"], ["node3", "dup"], ["node4", "stealth"]];
@@ -137,7 +139,7 @@ async function main() {
     for (const sv of servers) {
       for (let t = 0; t < 50; t++) { try { if ((await fetch(`http://127.0.0.1:${sv.port}/health`)).ok) break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
       const solvers = Object.fromEntries(Object.entries(info).map(([n, v]) => [n, v.solver]));
-      const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers, auditSeed }) })).json();
+      const res = await (await fetch(`http://127.0.0.1:${sv.port}/attest`, { method: "POST", body: JSON.stringify({ round: 0, branches: clean, proposal: { winners: v1.winners, newBaseHash: v1.newBaseHash }, chain, pool: addr, id: 0, solvers, auditSeed, evalCommit }) })).json();
       console.log(`   委員${sv.i + 1}: 自分の計算は提案と${res.signed ? "一致 → 署名" : "不一致 → 署名しない(" + res.reason + ")"}`);
       if (res.signed) sigs.push([res.signer, res.sig]);
     }

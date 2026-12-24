@@ -73,6 +73,10 @@ def derive_validator_seed(eval_seed: int, validator_addr: str) -> int:
 SYL = ["ka", "to", "mi", "re", "su", "no", "ha", "ve", "lu", "zi", "po", "da", "ne", "gu", "bi", "xo"]
 SPECS = {
     "arith_word_v1": {"name": "arith_word_v1", "type": "A", "kinds": 5, "answer": "integer", "balanced": False},
+    # rounds.py の検証用の課題(exp3 の機械的に正解が決まる8課題)。問題は rounds.py が eval_seed から作る
+    "rounds_v1": {"name": "rounds_v1", "type": "A", "tasks": ["add", "sort", "rev", "upper", "maxd", "last3", "dup", "count"],
+                  "n_per_task": 40, "select_seed": "eval_seed", "test_seed": "eval_seed+1",
+                  "score": "mean exact-match over tasks", "adopt_gain": 0.01},
     "nonsense_label_v1": {"name": "nonsense_label_v1", "type": "B", "syllables": SYL, "len": [3, 4],
                           "labels": "ABCD", "label_rule": "md5(word) mod 4", "balanced": True},
 }

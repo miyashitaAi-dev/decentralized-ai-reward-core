@@ -37,6 +37,14 @@ def eval_seed_from(req):
     return evalgen.derive_eval_seed(seed, int(req["id"]), TEMPLATE_VERSION) % (2 ** 31)
 
 
+def expected_eval_commit():
+    """この検証役が実装している評価(TEMPLATE_VERSION)の仕様ハッシュ。ラウンドの evalCommit と一致しなければ署名しない。"""
+    if str(LAB) not in sys.path:
+        sys.path.insert(0, str(LAB))
+    import evalgen
+    return evalgen.spec_hash(evalgen.SPECS[TEMPLATE_VERSION])
+
+
 def run_validate(round_id, branches, eval_seed=None):
     code = "import sys; sys.path.insert(0, '.'); sys.argv=['rounds.py']+sys.argv[1:]; import rounds; rounds.main()"
     r = subprocess.run([str(LAB_PY), "-I", "-c", code, "validate", "--round", str(round_id), "--branches", json.dumps(branches)]
@@ -62,6 +70,9 @@ def compare(mine, prop, tol=WEIGHT_TOL):
 
 
 def attest(req, key, validate=run_validate):
+    ec = req.get("evalCommit")  # ラウンドが宣言した評価の仕様。自分の実装と違えば、別の評価を採点することになるので署名しない
+    if ec and ec.lower() != expected_eval_commit().lower():
+        return {"signed": False, "reason": "ラウンドの evalCommit が、この検証役の評価の仕様と一致しない"}
     mine = validate(req["round"], req["branches"], eval_seed_from(req))
     ok, why = compare(mine, req["proposal"])
     if not ok:

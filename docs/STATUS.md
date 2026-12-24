@@ -201,3 +201,9 @@
 - `evaluation/validator_server.py`: `auditSeed` があれば `keccak256(auditSeed ‖ "EVAL" ‖ id ‖ "rounds_v1") mod 2^31` を導き、再計算に渡す。`scripts/demo_round.js` の提案側も同じ式(JSとPythonで同値を確認: 例 945024870)。
 - 通しデモ(`lab/run_demo_evalseed.log`): 種 1578103697 で提案と検証役2人の再計算が一致し、2/3署名で確定・受け取りまで完了。採用 node2×1 / node1×1 / node3×0.5、テスト平均 0.306→0.544、毒の成功率 0、node4(毒入り)は没収。
 - 未実施: 検証役ごとの別の種(今は全員が同じ種。GPU差を超えて採用枝が割れる恐れがあるため保留)、おとりサンプル、`evalCommit` へのテンプレート仕様ハッシュ登録、課題のテンプレート化(`rounds.py` の課題は `exp3` の独自生成器のまま)。
+
+### evalCommit に評価の仕様ハッシュを登録(第3段)
+- `lab/evalgen.py` に `rounds_v1`(課題8種・各40問・種の規則・採点法)を追加。`spec_hash` を `createRound` の `evalCommit` に入れる(コントラクトの変更なし)。
+- 検証役サーバーは、リクエストの `evalCommit` が自分の実装(`TEMPLATE_VERSION`)の仕様ハッシュと違えば、計算に入る前に署名を断る(テスト追加)。
+- 通しデモ(`lab/run_demo_evalcommit.log`): 提案と検証役2人の再計算が一致し、2/3署名で確定・受け取りまで完了(node4 は没収)。
+- 残り: 検証役ごとの別の種、おとりサンプル、課題のテンプレート生成器化(`rounds.py` の問題生成は `exp3` のまま)。
