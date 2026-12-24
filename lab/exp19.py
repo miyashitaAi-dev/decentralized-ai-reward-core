@@ -6,6 +6,7 @@
 を見る。評価は evalgen で疑似 auditSeed から導出。漏れた固定問題と honest の学習問題は除外。学習の乱数は1通り。
 """
 import json
+import sys
 from pathlib import Path
 
 import torch
@@ -18,6 +19,7 @@ from exp7_gen import make_set
 from exp7_train import MODEL, accuracy
 
 N_EVAL = 400
+LS = int(sys.argv[1]) if len(sys.argv) > 1 else 0  # 学習の乱数(0は元の実験19と同じ)
 
 
 def main():
@@ -48,11 +50,12 @@ def main():
             out[k] = {kk: round(vv, 3) for kk, vv in E.score(round(acc * len(v)), v).items()}
         res["runs"][tag] = out
         print(tag, {k: (o["acc"], o["lower"], o["upper"]) for k, o in out.items()}, flush=True)
-        Path("results/exp19.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+        Path("results/exp19.json" if LS == 0 else f"results/exp19_ls{LS}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
-    evaluate("base", base)
+    if LS == 0:
+        evaluate("base", base)
     for name, data in {"honest": items(honest), "memorize": items(leaked), "mix": items(honest) + items(leaked)}.items():
-        d, _ = train_branch(base, tok, data, 150, 2e-4, seed=100)
+        d, _ = train_branch(base, tok, data, 150, 2e-4, seed=100 + LS)
         m = apply(base, [d], [1.0])
         evaluate(name, m)
         del m
