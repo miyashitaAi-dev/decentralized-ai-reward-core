@@ -13,7 +13,7 @@
 1. **配備**: `SEPOLIA_RPC_URL=... DEPLOYER_KEY=... npx hardhat run scripts/deploy_round_testnet.js --network sepolia`
    → `deployments/sepolia.json` にアドレスが出る(鍵は含まれない)。`VALIDATOR_STAKE`(既定500)・`AUDIT_COUNT`(2)・`COMMITTEE_SIZE`(3)で調整。
 2. **検証役の登録**(各検証役が自分の鍵で): `ACTION=mint` でテスト用トークンを得て → `ACTION=register`(`scripts/pool_cli.js`、`POOL=配備したアドレス`)。委員会の人数以上の登録が要る。
-3. **出題・提出**: `createRound` / `submitBranch` は、既存の `lab/rounds.py` と `scripts/demo_round.js` の流れをもとに、各自の鍵で呼ぶ。
+3. **出題・提出**: 出題者は `ACTION=create`(`BASE_HASH` `EVAL_COMMIT` `REWARD` `STAKE` `HOURS` を環境変数で渡す)、提出者は `ACTION=submit`(`ROUND` `DELTA_HASH` `DATA_COMMIT`)を `scripts/pool_cli.js` で実行する(承認も自動)。ハッシュ類は `lab/rounds.py` が出す値を使う(流れは `scripts/demo_round.js` を参照)。
 4. **締切後**: 誰かが `ACTION=draw`(乱数の種と委員会が決まる)。委員が動かなければ2日後に `ACTION=redraw`。
 5. **確定**: 委員それぞれが `evaluation/validator_server.py` を自分の鍵で動かし、再計算して署名 → `finalize`。
 6. **異議期間(3日)の後**に `claim`。
